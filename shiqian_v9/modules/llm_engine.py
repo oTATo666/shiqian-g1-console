@@ -110,7 +110,8 @@ class DualLLMRouter:
     # 二、通用 HTTP 调用（OpenAI 兼容协议）
     # ==================================================================
     def _chat(self, base_url: str, api_key: str, model: str, system_prompt: str,
-              user_text: str, timeout: float, json_mode: bool = True) -> str:
+              user_text: str, timeout: float, json_mode: bool = True,
+              local_ollama: bool = False) -> str:
         """
         调用 {base_url}/chat/completions，返回模型输出的纯文本。
 
@@ -119,6 +120,46 @@ class DualLLMRouter:
         """
         if requests is None:
             raise LLMError("缺少 requests 库，请先运行 1_点我安装环境_Windows.bat")
+
+        if local_ollama:
+            # ★★ 2026-12-21：本地 Ollama 必须绕过系统代理，并走原生 /api/chat + think:false + /no_think，
+            #   因为 /v1/chat/completions 对 Qwen3.5/千竹 的 thinking 关不干净。
+            no_proxy = {"http": None, "https": None}
+            native_base = (base_url or "").rstrip("/")
+            if native_base.endswith("/v1"):
+                native_base = native_base[:-3]
+            native_url = native_base + "/api/chat"
+            u_text = user_text if "/no_think" in str(user_text) else f"/no_think\n{user_text}"
+            native_payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": u_text},
+                ],
+                "stream": False,
+                "think": False,
+                "keep_alive": -1,
+                "options": {
+                    "temperature": float(self.cfg.get("temperature", 0.4)),
+                    "num_predict": int(self.cfg.get("max_tokens", 120)),
+                },
+            }
+            if json_mode:
+                native_payload["format"] = "json"
+            try:
+                resp = requests.post(
+                    native_url, headers={"Content-Type": "application/json"},
+                    json=native_payload, timeout=timeout, proxies=no_proxy,
+                )
+            except Exception as e:
+                raise LLMError(f"连接失败：{type(e).__name__}")
+            if resp.status_code >= 400:
+                raise LLMError(f"服务返回 HTTP {resp.status_code}")
+            try:
+                data = resp.json()
+                return (data.get("message") or {}).get("content", "")
+            except Exception:
+                raise LLMError("返回内容不是标准的 Ollama /api/chat 格式")
 
         url = (base_url or "").rstrip("/") + "/chat/completions"
         headers = {"Content-Type": "application/json"}
@@ -171,7 +212,11 @@ class DualLLMRouter:
         if requests is None or not base_url:
             return False
         try:
-            resp = requests.get(base_url.rstrip("/") + "/models", timeout=self.probe_timeout)
+            resp = requests.get(
+                base_url.rstrip("/") + "/models",
+                timeout=self.probe_timeout,
+                proxies={"http": None, "https": None},
+            )
             return resp.status_code < 500
         except Exception:
             return False
@@ -287,7 +332,7 @@ class DualLLMRouter:
         payload = self._payload()
         system_prompt = payload.get("encrypted_system_prompt", "")
         local_base = payload.get("local_base_url", "http://127.0.0.1:11434/v1")
-        local_model = payload.get("local_model_name", "qwen2.5:7b")
+        local_model = payload.get("local_model_name", "shiqian-qianzhu-9b:latest")
         local_timeout = float(payload.get("local_timeout", 8.0))
         cloud_base = payload.get("cloud_base_url", "https://api.deepseek.com/v1")
         cloud_model = payload.get("cloud_model_name", "deepseek-chat")
@@ -311,7 +356,7 @@ class DualLLMRouter:
             else:
                 try:
                     raw = self._chat(local_base, "", local_model, system_prompt,
-                                     user_text, local_timeout)
+                                     user_text, local_timeout, local_ollama=True)
                     result = self._build_result(raw, "本地Qwen", start)
                     if result:
                         return result

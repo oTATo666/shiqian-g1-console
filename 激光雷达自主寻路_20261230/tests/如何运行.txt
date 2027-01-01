@@ -1,0 +1,5 @@
+测试脚本运行方式（Windows，本机 g1 环境）：
+  1) 把本文件夹里的 test_*.py 放到 D://tmp//（脚本里 sys.path 写的是 D:/DATAWORK/G1/lidar_nav）
+  2) 界面类测试先设环境变量：  set QT_QPA_PLATFORM=offscreen
+  3) 运行：  C://Users//<user>//miniconda3//envs//g1//python.exe D://tmp//test_scene_route.py
+提示：test_scene_ui.py / check_fm.py 会写临时目录，不会污染 lidar_nav/data。

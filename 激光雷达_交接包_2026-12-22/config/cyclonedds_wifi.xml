@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  宇树 G1 有线 / 5GHz 无线二层桥接 CycloneDDS 单播配置
+  网段：192.168.123.0/24（本机固定 .222，运控板 .161，Orin .164）
+  说明：关闭无线易丢包的广播/多播发现风暴，改用单播直连 Peers；
+        若需强制指定网卡名，可设环境变量 G1_NET_IFACE。
+-->
+<CycloneDDS xmlns="https://cdds.io/config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface address="{{IFACE_ADDR}}" priority="default" multicast="false" />
+      </Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+      <MaxMessageSize>65500B</MaxMessageSize>
+      <FragmentSize>4000B</FragmentSize>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>64</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="192.168.123.161" />
+        <Peer address="192.168.123.164" />
+        <Peer address="192.168.123.222" />
+        <Peer address="192.168.123.100" />
+      </Peers>
+    </Discovery>
+    <Internal>
+      <SocketReceiveBufferSize min="4MB" />
+      <Watermarks>
+        <WhcHigh>500kB</WhcHigh>
+      </Watermarks>
+    </Internal>
+  </Domain>
+</CycloneDDS>

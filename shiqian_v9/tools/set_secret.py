@@ -78,7 +78,7 @@ def main():
     parser.add_argument("--cloud-base-url", help="云端 API 地址，如 https://api.deepseek.com/v1")
     parser.add_argument("--cloud-model", help="云端模型名，如 deepseek-chat")
     parser.add_argument("--local-base-url", help="本地模型地址，如 http://127.0.0.1:11434/v1")
-    parser.add_argument("--local-model", help="本地模型名，如 qwen2.5:7b")
+    parser.add_argument("--local-model", help="本地模型名，如 shiqian-qianzhu-9b:latest")
     parser.add_argument("--action-endpoint", help="动作接口模板，如 http://localhost:8080/trigger_action/{action_id}")
     parser.add_argument("--asr-key", nargs="?", const="__PROMPT__", help="云端语音识别 Key（可选）")
     parser.add_argument("--asr-url", help="云端语音识别地址（可选）")

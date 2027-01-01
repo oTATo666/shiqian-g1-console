@@ -1,0 +1,40 @@
+{
+  "name": "校园接待",
+  "note": "站点坐标是世界系（米），以机器人启动时朝向为 +X、左侧为 +Y。第一次用必须先实测改这几个数，不要照抄。",
+  "stations": {
+    "待机点": [0.0, 0.0],
+    "迎宾点": [1.2, 0.0],
+    "展台A": [2.6, 1.0],
+    "出口": [0.6, 2.4]
+  },
+  "script": [
+    {"do": "mark", "text": "回待机点，准备接客"},
+    {"do": "goto", "station": "待机点", "timeout": 60},
+
+    {"do": "goto", "station": "迎宾点", "timeout": 60},
+    {"do": "face", "deg": 0},
+    {"do": "mark", "text": "在迎宾点等访客"},
+    {"do": "wait_guest", "timeout": 180},
+
+    {"do": "say", "text": "你好呀！我是时迁，今天的校园接待员。要看我们的展台吗？"},
+    {"do": "pose", "name": "wave"},
+    {"do": "wait", "seconds": 1.0},
+
+    {"do": "say", "text": "这边请，我带你过去。"},
+    {"do": "pose", "name": "present"},
+    {"do": "goto", "station": "展台A", "timeout": 90},
+
+    {"do": "face", "deg": 90},
+    {"do": "say", "text": "这里是我们做的具身智能展台。感兴趣的话可以问我任何问题。"},
+    {"do": "pose", "name": "present"},
+    {"do": "wait", "seconds": 6.0},
+
+    {"do": "say", "text": "时间差不多了，我从这边送你出去。"},
+    {"do": "goto", "station": "出口", "timeout": 60},
+    {"do": "face", "deg": 0},
+    {"do": "say", "text": "欢迎下次再来，祝你学业顺利！"},
+    {"do": "pose", "name": "bow"},
+
+    {"do": "loop"}
+  ]
+}

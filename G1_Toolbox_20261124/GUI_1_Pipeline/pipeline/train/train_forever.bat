@@ -10,7 +10,7 @@ echo   进程意外退出会自动从最近 checkpoint 续训
 echo   关掉这个窗口 = 停止训练（已存的 checkpoint 保留）
 echo ============================================
 echo.
-C:\Users\33823\miniconda3\envs\g1\python.exe -m pipeline.train.watchdog %JOB%
+C:\Users\<user>\miniconda3\envs\g1\python.exe -m pipeline.train.watchdog %JOB%
 echo.
 echo 训练进程已退出。按任意键关闭。
 pause >nul

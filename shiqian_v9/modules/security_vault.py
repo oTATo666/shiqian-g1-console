@@ -80,7 +80,7 @@ class SecurityVault:
         ),
         # 本地 Qwen（Ollama / vLLM 的 OpenAI 兼容接口）
         "local_base_url": "http://127.0.0.1:11434/v1",
-        "local_model_name": "qwen2.5:7b",
+        "local_model_name": "shiqian-qianzhu-9b:latest",
         "local_timeout": 8.0,
         # 云端兜底（DeepSeek 等）
         "cloud_base_url": "https://api.deepseek.com/v1",

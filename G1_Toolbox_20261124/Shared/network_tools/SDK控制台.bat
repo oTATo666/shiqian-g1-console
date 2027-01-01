@@ -1,14 +1,14 @@
 @echo off
 title G1 SDK Console
 
-call "C:\Users\33823\miniconda3\Scripts\activate.bat" g1
+call "C:\Users\<user>\miniconda3\Scripts\activate.bat" g1
 cd /d D:\DATAWORK\G1
 
 python -c "import unitree_sdk2py" >nul 2>nul
 if errorlevel 1 (
     echo.
     echo [ERROR] conda env "g1" not activated, or unitree_sdk2py missing.
-    echo         Run: C:\Users\33823\miniconda3\Scripts\activate.bat g1
+    echo         Run: C:\Users\<user>\miniconda3\Scripts\activate.bat g1
     echo.
     pause
     exit /b 1

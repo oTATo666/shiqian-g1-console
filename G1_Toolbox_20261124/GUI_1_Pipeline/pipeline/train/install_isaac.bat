@@ -11,8 +11,8 @@ echo  Isaac Sim / Isaac Lab installer  (D://isaac)
 echo ============================================
 if not exist "%ROOT%" mkdir "%ROOT%"
 if "%ISAAC_PY%"=="" (
-    if exist "C:/Users/33823/miniconda3/envs/g1/python.exe" (
-        set ISAAC_PY=C:/Users/33823/miniconda3/envs/g1/python.exe
+    if exist "C:/Users/<user>/miniconda3/envs/g1/python.exe" (
+        set ISAAC_PY=C:/Users/<user>/miniconda3/envs/g1/python.exe
     ) else (
         set ISAAC_PY=python
     )

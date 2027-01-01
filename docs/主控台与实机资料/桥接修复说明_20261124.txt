@@ -1,0 +1,84 @@
+时迁主控台 1.1.1 · 桥接修复说明
+修复日期：2026-11-24
+============================================================
+
+一、这次到底坏在哪
+------------------------------------------------------------
+1) 传感器桥 / 动作桥起不来，日志里是：
+   [ChannelFactory] create domain error.
+   /tmp/cdds.LOG: cannot open for writing
+   DDS 初始化失败：channel factory init error.
+
+   原因：unitree_sdk2py 自带的 CycloneDDS 配置里写死了
+   <Tracing><OutputFile>/tmp/cdds.LOG</OutputFile></Tracing>。
+   Windows 上没有 /tmp 这个目录，CycloneDDS 打不开日志文件，
+   整个 DDS Domain 就初始化失败，桥自然连不上机器人。
+
+2) 主控台找不到桥接用的 Python：
+   “未找到可用 Python（需 unitree_sdk2py, cyclonedds, numpy）。
+     已尝试：（无候选路径）”
+
+   原因：这台机器没有 conda 的 g1 环境，只有 Python 3.14；
+   而主控台原来的自动探测只找 conda 目录，不找官方 Python 安装目录。
+
+3) 动作桥明明已经起来，页面却显示“动作桥未响应”。
+
+   原因：主控台读 /state 只等 0.9 秒，动作桥查 MotionSwitcher
+   偶尔要 2 秒，状态就被误判成未响应。
+
+二、已经改了什么
+------------------------------------------------------------
+1) shiqian_v9/sensor_bridge.py
+   shiqian_v9/motion_bridge.py
+   - 初始化 DDS 前自动删掉 <Tracing>...</Tracing> 段，
+     不再往 /tmp/cdds.LOG 写日志，Windows 上 DDS 可以正常初始化。
+
+2) 新建桥接专用 Python 3.10 环境：
+   原开发机路径：C:\Users\<user>\G1_Bridge_Env
+   已装：numpy、cyclonedds 0.10.2、unitree_sdk2py、
+         opencv-python、onnxruntime、vosk
+   ★ 部署版已把该环境随包放在本目录的 bridge_env\ 下
+     （bridge_env\python.exe 为自带 Python 3.10.10 + 全部桥接依赖），
+     不再依赖 C:\Users\...\G1_Bridge_Env 或系统里的 Python。
+
+3) 时迁主控台_1.1.0/console_ui.py
+   - 自动探测新增：
+     · 包目录下的 bridge_env / g1_bridge_env
+     · C:\Users\<你>\G1_Bridge_Env\Scripts\python.exe
+     · %LOCALAPPDATA%\Programs\Python\Python310
+     · C:\Python310、C:\Program Files\Python310
+   - 动作桥 /state 超时从 0.9 秒放宽到 3 秒。
+
+4) shiqian_v9/motion_bridge.py
+   - MotionSwitcher 的模式查询加了 5 秒缓存，
+     状态页不再每 2 秒等一次超时。
+
+5) 时迁主控台_1.1.0/config.yaml
+   - sensor.python 留空（自动探测），主控台会优先使用
+     本目录随包的 bridge_env\python.exe；原始开发机路径不再硬编码。
+
+三、现在的实测结果（2026-11-24 17:0x）
+------------------------------------------------------------
+电脑网口：192.168.123.100/24（网线直连 G1 网段）
+机器人：192.168.123.161 / 192.168.123.164 均可 ping 通
+视频流：http://192.168.123.164:8081/stream 正常
+
+传感器桥：ready=True，DDS=True，lowstate 约 120~1000 Hz
+动作桥：  ready=True，DDS=True，机器人可达，模式 ai
+视觉桥：  running，检测器 yunet+mediapipe-person，能识别人在场
+
+四、怎么用
+------------------------------------------------------------
+双击本目录的  时迁主控台_1.1.1.exe（推荐）或  ①双击启动.bat
+浏览器打开 http://127.0.0.1:5000
+点「一键启动系统」，或分别点「启动传感器桥 / 启动动作桥 / 启动视觉桥」。
+
+注意：
+· 桥接环境已随包放在本目录 bridge_env\ 下（bridge_env\python.exe），
+  请勿单独删除该文件夹；整个目录可以整体搬到其他盘/其他电脑（同为
+  Windows 64 位）。
+· 这次没有改你桌面上的原始 zip；改的是它解压出来的这个目录。
+· 改动前的 4 个文件备份在：
+  _bridge_fix_backup_20261124\
+· 电脑已经用网线连在 G1 的 192.168.123.x 网段，
+  桥接走的是网线，不需要再连 G1 的 Wi-Fi，也不需要 Wi-Fi 密码。

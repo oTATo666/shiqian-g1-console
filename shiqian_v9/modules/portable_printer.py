@@ -1,6 +1,12 @@
 import os
 import asyncio
-from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
+
+try:
+    from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
+    PIL_AVAILABLE = True
+except ImportError:
+    Image = ImageDraw = ImageFont = PngImagePlugin = None
+    PIL_AVAILABLE = False
 
 try:
     import serial
@@ -27,7 +33,32 @@ class PortablePrinterDriver:
         self.output_dir = "printed_tickets_backup"
         os.makedirs(self.output_dir, exist_ok=True)
 
+    def _render_ticket_fallback(self, ticket: dict) -> str:
+        """无 Pillow 环境（如 bridge_env）兜底生成电子凭证文本，不阻断出票主流程。"""
+        safe_no = str(ticket.get("ticket_no", "0000")).replace("#", "")
+        code = str(ticket.get("code", ""))
+        txt_path = os.path.join(self.output_dir, f"ticket_{safe_no}_{code}.txt")
+        lines = [
+            "========================================",
+            "  G1 校园数字共创凭证（纯文本兜底）",
+            "========================================",
+            f"作品编号：{ticket.get('ticket_no', '')}",
+            f"生成时间：{ticket.get('issued_at', '')}",
+            f"光影姿态：[ Pose - {ticket.get('action_id', 'A')} ] {ticket.get('action_name', '')}",
+            f"专属记忆点：「{ticket.get('memory', '')}」",
+            f"访客标识：{ticket.get('visitor_id', '-')}",
+            f"凭证类型：{'带礼品核销券' if ticket.get('gift', True) else '纪念票（无礼品额度）'}",
+            f"核销码：{code}",
+            f"说明：{ticket.get('gift_reason', '')}",
+            "—— 时迁 · 具身智能实验室 ——",
+        ]
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return txt_path
+
     def _render_ticket_image(self, ticket: dict) -> str:
+        if not PIL_AVAILABLE:
+            return self._render_ticket_fallback(ticket)
         width, height = 384, 520
         img = Image.new("RGB", (width, height), "white")
         draw = ImageDraw.Draw(img)
@@ -163,9 +194,9 @@ class PortablePrinterDriver:
 
     def print_ticket(self, ticket: dict) -> str:
         img_path = self._render_ticket_image(ticket)
-        print(f"🖼️ [小票生成] 已生成电子纪念小票图片: {img_path}")
+        print(f"🖼️ [小票生成] 已生成电子纪念小票: {img_path}")
 
-        if self.mode == "image_only":
+        if self.mode == "image_only" or not PIL_AVAILABLE or not img_path.lower().endswith(".png"):
             return img_path
 
         escpos_bytes = self._image_to_escpos_raster(img_path)

@@ -9,14 +9,18 @@ import re
 import shutil
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor, wait as _futures_wait
 import csv
+import wave
 from collections import deque
+from datetime import datetime
 
 import yaml
 import requests
 from flask import Flask, render_template, jsonify, request, send_file, Response
 
 app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 # 访问机器人（192.168.123.x）时绝不能被系统代理接管：
 # 本机挂着 Clash 之类的代理时，requests 默认会走 HTTP_PROXY，
@@ -284,7 +288,7 @@ def _default_config():
         "server": {
             "consoleport": 5000,
             "redeemport": 5001,
-            "mock_port": 5002,
+            "mock_port": 8080,
             "bind_host": "127.0.0.1",
         },
         "promise_bridge": {
@@ -744,6 +748,12 @@ def api_status():
         motion["reachable"] = bool(mj.get("reachable"))
         motion["lowstate_age_s"] = mj.get("lowstate_age_s")
         motion["mode"] = mj.get("mode")
+        motion["fsm"] = mj.get("fsm")
+        motion["fsm_name"] = mj.get("fsm_name")
+        motion["knee_tau"] = mj.get("knee_tau")
+        motion["tilt_deg"] = mj.get("tilt_deg")
+        motion["soc"] = mj.get("soc")
+        motion["plan_active"] = bool(mj.get("plan_active"))
         motion["ready"] = bool(motion["health"] and mj.get("ready"))
         if not motion["ready"]:
             if not motion["health"]:
@@ -770,6 +780,19 @@ def api_status():
         status_dict["motion"]["state"] = "degraded"
         status_dict["motion"]["msg"] = f"桥已启动，机器人未就绪：{motion['not_ready_reason']}"
 
+    nav5020_up = _reception_nav_alive(timeout=0.6)
+    nav5020_pid = (_reception_nav_proc.pid
+                   if (_reception_nav_proc is not None and _reception_nav_proc.poll() is None) else None)
+    status_dict["nav5020"] = {
+        "alive": nav5020_up,
+        "pid": nav5020_pid,
+        "state": "running" if nav5020_up else "stopped",
+        "exit_code": None,
+        "msg": ("导航接待台就绪 (:5020)" if nav5020_up else "未运行"),
+        "started_at": None,
+        "ready": nav5020_up,
+    }
+
     return jsonify({
         "ok": True,
         "data": {
@@ -777,6 +800,7 @@ def api_status():
             "g1_connected": g1_connected,
             "sensor": sensor,
             "motion": motion,
+            "nav5020": {"running": nav5020_up, "port": RECEPTION_NAV_PORT, "url": f"http://127.0.0.1:{RECEPTION_NAV_PORT}/"},
             "promise": _probe_promise_cached(),
         },
         "msg": "获取状态成功"
@@ -1494,6 +1518,8 @@ def api_start():
     for key, script in (("asr", "main.py"), ("redeem", "web_redeem_server.py")):
         ok, msg = start_process(key, script)
         (started if ok else skipped).append(key)
+    ok_nav, _ = start_reception_nav(wait_ready=False)
+    (started if ok_nav else skipped).append("nav5020")
     if skipped:
         return jsonify({"ok": True, "data": {"started": started, "skipped": skipped},
                         "msg": f"已启动 {len(started)} 个模块，{len(skipped)} 个跳过（详见日志）"})
@@ -1501,8 +1527,164 @@ def api_start():
                     "msg": "系统核心模块已启动，1.5 秒后确认状态"})
 
 
+def _kill_port_listener(port: int):
+    """干净释放本机某个桥接端口的遗留进程（支持外部拉起或上次未托管的进程，不弹黑框）。"""
+    if os.name != "nt":
+        return False
+    my_pid = os.getpid()
+    flags = 0x08000000
+    pids = set()
+    try:
+        out = subprocess.check_output(
+            ["netstat", "-ano", "-p", "TCP"],
+            stderr=subprocess.DEVNULL, creationflags=flags, timeout=3.0,
+        ).decode("gbk", errors="ignore")
+        needle = f":{int(port)}"
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].upper() == "TCP" and "LISTEN" in parts[3].upper():
+                if parts[1].endswith(needle):
+                    try:
+                        pid = int(parts[4])
+                        if pid > 0 and pid != my_pid:
+                            pids.add(pid)
+                    except ValueError:
+                        pass
+    except Exception:
+        return False
+    killed = False
+    for pid in pids:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=flags, timeout=3.0,
+            )
+            killed = True
+        except Exception:
+            pass
+    return killed
+
+
+
+# ======================================================================
+# 低延迟急停优化（2026-12-23）：并行下发 + 主控台侧急停锁定
+# 说明：只改变主控台内部的调用方式（串行 -> 并行、超时收紧），
+#       发往 5011/5012/5020 的路径、方法、请求体完全不变。
+# ======================================================================
+_ESTOP_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="estop")
+_OVERVIEW_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="overview")
+ESTOP_CONNECT_TIMEOUT = 0.25   # 连接超时
+ESTOP_READ_TIMEOUT = 0.5       # 读取超时：单个桥卡住时最多等 ~0.5s
+ESTOP_TOTAL_BUDGET = 0.6       # 三个桥并行，总等待上限
+
+_ESTOP_LOCK = threading.RLock()
+ESTOP_LATCH = {"latched": False, "since": None, "released_at": None}
+ESTOP_LATCH_MSG = "已处于急停锁定状态，请先点击『解除急停』"
+
+
+def _estop_latched():
+    with _ESTOP_LOCK:
+        return bool(ESTOP_LATCH["latched"])
+
+
+def _estop_block_response():
+    return jsonify({"ok": False, "estop_latched": True, "msg": ESTOP_LATCH_MSG}), 423
+
+
+def _latch_estop(why="全局急停"):
+    """立即锁定：拦截新运动指令，关闭自动接待，并抑制视觉自动开启接待 300 秒。"""
+    with _ESTOP_LOCK:
+        ESTOP_LATCH["latched"] = True
+        ESTOP_LATCH["since"] = time.time()
+    with RC_AUTO_LOCK:
+        was_on = bool(RC_AUTO.get("on"))
+        RC_AUTO["on"] = False
+        RC_AUTO["note"] = "急停锁定：自动接待已关闭"
+    VISION_RT["suppress_until"] = max(float(VISION_RT.get("suppress_until") or 0), time.time() + 300)
+    add_log(f"[ESTOP] 已进入急停锁定（{why}）" + ("，自动接待已关闭" if was_on else ""))
+
+
+def _run_stop_call(name, fn):
+    t0 = time.perf_counter()
+    res = {"bridge": name, "ok": False, "status": None, "state": "failed", "msg": ""}
+    try:
+        r = fn()
+        res["status"] = r.status_code
+        if 200 <= r.status_code < 300:
+            res["ok"] = True
+            res["state"] = "ok"
+        else:
+            res["state"] = "http_error"
+            res["msg"] = f"HTTP {r.status_code}"
+    except requests.exceptions.Timeout:
+        res["state"] = "timeout"
+        res["msg"] = "超时未响应"
+    except requests.exceptions.ConnectionError:
+        res["state"] = "unreachable"
+        res["msg"] = "未连接"
+    except Exception as e:  # noqa: BLE001
+        res["state"] = "failed"
+        res["msg"] = type(e).__name__
+    res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return res
+
+
+def _parallel_stop(calls, budget=ESTOP_TOTAL_BUDGET):
+    """calls: [(name, callable)]，并行执行，总等待不超过 budget。"""
+    t0 = time.perf_counter()
+    futs = {name: _ESTOP_POOL.submit(_run_stop_call, name, fn) for name, fn in calls}
+    _futures_wait(list(futs.values()), timeout=budget)
+    out = {}
+    for name, f in futs.items():
+        if f.done():
+            out[name] = f.result()
+        else:
+            out[name] = {"bridge": name, "ok": False, "status": None, "state": "timeout",
+                         "msg": "超时未响应", "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1)}
+    return out, round((time.perf_counter() - t0) * 1000, 1)
+
+
+def _to_5020():
+    return (ESTOP_CONNECT_TIMEOUT, ESTOP_READ_TIMEOUT)
+
+
+def _pause_nav5020_for_motion(why="主控台动作/规划让出底盘"):
+    """在 5012 执行任何动作/上肢/舞蹈/起立前，强制暂停 5020 巡逻队列与导航控制环并稳站，杜绝动作中突然走路摔倒。"""
+    try:
+        if _reception_nav_alive(timeout=0.4):
+            try:
+                LOCAL.post(f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/patrol/pause", json={"reason": why}, timeout=1.5)
+            except Exception:
+                pass
+            LOCAL.post(f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/stop", json={"why": why}, timeout=0.6)
+            time.sleep(0.25)
+    except Exception:
+        pass
+
+
+def _motion_5012_busy():
+    """查询 5012 是否正在执行上肢/全身动作或规划，用于行走互锁保护。"""
+    try:
+        r = LOCAL.get(_motion_base() + "/state", timeout=0.8)
+        if r.status_code == 200:
+            d = r.json()
+            if d.get("playing") or d.get("plan_active"):
+                return True, "动作/规划正在执行中"
+    except Exception:
+        pass
+    return False, ""
+
+
 @app.route("/api/stop", methods=["POST"])
 def api_stop():
+    # 先安全停步（StopMove，绝不 Damp）再关进程
+    try:
+        LOCAL.post(_motion_base() + "/stop", json={}, timeout=1.0)
+    except Exception:
+        pass
+    _pause_nav5020_for_motion("系统停止前安全停步")
+    port_map = {"sensor": 5011, "motion": 5012, "vision": 5013}
     for key, p in processes.items():
         if p is not None and p.poll() is None:
             # 先标 stopping：否则输出泵会把它当成"运行中崩溃"记一笔
@@ -1514,28 +1696,45 @@ def api_stop():
             except Exception:
                 p.kill()
             add_log(f"模块 [{key}] 已停止")
+        elif key in port_map:
+            if _kill_port_listener(port_map[key]):
+                add_log(f"模块 [{key}] 外部遗留进程(:{port_map[key]})已停止")
         processes[key] = None
         with state_lock:
             module_state[key].update({"state": "stopped", "checked": True, "exit_code": None})
             early_output[key].clear()
-    return jsonify({"ok": True, "msg": "全部模块已停止"})
+    stop_reception_nav()
+    return jsonify({"ok": True, "msg": "全部模块已停止（含所有桥接与 5020 导航台）"})
 
 
 @app.route("/api/restart", methods=["POST"])
 def api_restart():
     api_stop()
-    time.sleep(1)
+    time.sleep(1.2)
     api_start()
-    return jsonify({"ok": True, "msg": "系统已重启"})
+    return jsonify({"ok": True, "msg": "系统已重启（传感器/动作/视觉/语音/核销/导航5020）"})
 
 
 @app.route("/api/module/<name>/restart", methods=["POST"])
 def api_module_restart(name):
+    if name == "nav5020":
+        stop_reception_nav()
+        time.sleep(0.5)
+        ok, msg = start_reception_nav(wait_ready=True)
+        return jsonify({"ok": ok, "msg": f"导航台 5020 重启{'成功' if ok else '失败'}：{msg}"}), (200 if ok else 500)
+
     script_map = {"asr": "main.py", "redeem": "web_redeem_server.py",
                   "mock": "mock_robot_server.py", "sensor": SENSOR_SCRIPT,
                   "motion": MOTION_SCRIPT, "vision": VISION_SCRIPT}
+    port_map = {"sensor": 5011, "motion": 5012, "vision": 5013}
     if name not in script_map:
         return jsonify({"ok": False, "msg": "未知模块"})
+
+    if name == "motion":
+        try:
+            LOCAL.post(_motion_base() + "/stop", json={}, timeout=1.0)
+        except Exception:
+            pass
 
     p = processes.get(name)
     if p is not None and p.poll() is None:
@@ -1546,10 +1745,13 @@ def api_module_restart(name):
             p.wait(timeout=2)
         except Exception:
             p.kill()
+    elif name in port_map:
+        _kill_port_listener(port_map[name])
     processes[name] = None
     with state_lock:
         module_state[name].update({"state": "stopped", "checked": True, "exit_code": None})
         early_output[name].clear()
+    time.sleep(0.35)
 
     if name == "sensor":
         ok, msg = start_sensor(force_detect=True)
@@ -1804,14 +2006,312 @@ def api_sensors_tts():
     if not text:
         return jsonify({"ok": False, "msg": "内容不能为空"})
     try:
-        r = LOCAL.post(_sensor_base() + "/tts", json={"text": text}, timeout=8.0)
+        body = {"text": text}
+        if "mode" in data:
+            body["mode"] = data["mode"]
+        if "async" in data:
+            body["async"] = _as_bool(data["async"])
+        r = LOCAL.post(_sensor_base() + "/tts", json=body, timeout=30.0)
         payload = r.json() if r.content else {}
         if r.status_code == 200 and payload.get("ok"):
-            add_log(f"[sensor] 机器人播报 {len(text)} 字")
+            add_log(f"[sensor] 机器人播报 {len(text)} 字 ({payload.get('mode', 'playstream')})")
         return Response(r.content, status=r.status_code,
                         content_type="application/json; charset=utf-8")
     except Exception as e:
         return jsonify({"ok": False, "msg": f"播报失败：{type(e).__name__}"}), 503
+
+
+# ======================================================================
+# 歌曲点唱：曲库放在主控台 music/ 目录，播放交给传感器桥推给机器人喇叭
+# ======================================================================
+MUSIC_DIR = os.environ.get("SHIQIAN_MUSIC_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "music")
+
+
+def _music_wav_info(path):
+    try:
+        with wave.open(path, "rb") as w:
+            sr = w.getframerate()
+            ch = w.getnchannels()
+            sw = w.getsampwidth()
+            n = w.getnframes()
+        return (n / float(sr) if sr else 0.0), sr, ch, sw
+    except Exception:
+        return 0.0, 0, 0, 0
+
+
+def _music_list():
+    out = []
+    if not os.path.isdir(MUSIC_DIR):
+        return out
+    for fn in sorted(os.listdir(MUSIC_DIR)):
+        if not fn.lower().endswith(".wav"):
+            continue
+        p = os.path.join(MUSIC_DIR, fn)
+        if not os.path.isfile(p):
+            continue
+        dur, sr, ch, sw = _music_wav_info(p)
+        out.append({
+            "file": fn,
+            "name": os.path.splitext(fn)[0],
+            "dur": round(dur, 2),
+            "size": os.path.getsize(p),
+            "format": f"{sr}Hz/{ch}ch/{sw * 8}bit",
+        })
+    return out
+
+
+DANCE_SEQUENCE = ["sway_groove", "spin_welcome", "tango_step", "waist_drum_full"]
+
+
+def _music_dance_pick(raw):
+    """未传 sequence 时用默认舞曲；显式传入但无合法舞曲 id 时返回 []（由路由报 400，避免误触发配舞）。"""
+    if raw is None:
+        return list(DANCE_SEQUENCE)
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return []
+    seq = []
+    for x in raw:
+        sid = str(x or "").strip()
+        if sid and sid in DANCE_SEQUENCE and sid not in seq:
+            seq.append(sid)
+    return seq
+
+
+def _as_bool(v):
+    """宽松但安全地把 JSON/表单值转成布尔，避免 bool("false") == True。"""
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on", "是")
+    return bool(v)
+
+
+def _music_motion_state():
+    info = {"dancing": False, "dance_id": "", "dance_label": "", "dance_loop": False}
+    try:
+        r = LOCAL.get(_motion_base() + "/wholebody_dance", timeout=1.5)
+        if r.status_code == 200:
+            d = r.json()
+            cur = d.get("current") or {}
+            active = bool(d.get("active") or cur.get("active"))
+            info.update({
+                "dancing": active,
+                "dance_id": str(cur.get("id") or ""),
+                "dance_label": str(cur.get("label") or ""),
+                "dance_loop": bool(cur.get("loop")),
+            })
+    except Exception:
+        pass
+    return info
+
+
+@app.route("/api/music/list", methods=["GET"])
+def api_music_list():
+    items = _music_list()
+    playing, ready, current, pos, dur = False, False, "", 0.0, 0.0
+    try:
+        r = LOCAL.get(_sensor_base() + "/music/state", timeout=2.0)
+        if r.status_code == 200:
+            st = r.json()
+            playing = bool(st.get("playing"))
+            ready = bool(st.get("ready"))
+            current = str(st.get("name") or "")
+            pos = float(st.get("pos") or 0.0)
+            dur = float(st.get("dur") or 0.0)
+    except Exception:
+        pass
+    dance = _music_motion_state()
+    return jsonify({"ok": True, "data": items, "dir": MUSIC_DIR,
+                    "playing": playing, "ready": ready, "current": current,
+                    "pos": pos, "dur": dur, **dance})
+
+
+@app.route("/api/music/play", methods=["POST"])
+def api_music_play():
+    data = request.get_json(silent=True) or {}
+    fname = os.path.basename(str(data.get("file") or data.get("name") or "").strip())
+    if not fname:
+        return jsonify({"ok": False, "msg": "请选择歌曲"}), 400
+    fpath = os.path.join(MUSIC_DIR, fname)
+    if not fname.lower().endswith(".wav") or not os.path.isfile(fpath):
+        return jsonify({"ok": False, "msg": "歌曲不存在"}), 404
+    want_dance = _as_bool(data.get("dance", False))
+    seq = _music_dance_pick(data.get("sequence")) if want_dance else list(DANCE_SEQUENCE)
+    if want_dance and not seq:
+        return jsonify({"ok": False, "msg": "配舞 sequence 参数无效"}), 400
+    label = os.path.splitext(fname)[0]
+    try:
+        r = LOCAL.post(_sensor_base() + "/music/play", json={"file": fname}, timeout=15.0)
+        payload = r.json() if r.content else {}
+        if not (r.status_code == 200 and payload.get("ok")):
+            return Response(r.content, status=r.status_code,
+                            content_type="application/json; charset=utf-8")
+        if not want_dance:
+            add_log(f"[music] 机器人点唱《{label}》 {payload.get('dur', 0)}s")
+            return Response(r.content, status=r.status_code,
+                            content_type="application/json; charset=utf-8")
+
+        # 边唱边跳：等音频子进程 READY（起播前）再启动配舞，让歌声和舞步同时开始
+        ready = False
+        st = {}
+        deadline = time.time() + 14.0
+        while time.time() < deadline:
+            try:
+                rs = LOCAL.get(_sensor_base() + "/music/state", timeout=2.0)
+                if rs.status_code == 200:
+                    st = rs.json()
+                    if st.get("ready") and st.get("playing"):
+                        ready = True
+                        break
+                    if not st.get("playing"):
+                        break
+            except Exception:
+                pass
+            time.sleep(0.12)
+        if not ready:
+            try:
+                LOCAL.post(_sensor_base() + "/music/stop", json={}, timeout=5.0)
+            except Exception:
+                pass
+            why = st.get("error") or "播放子进程未能就绪"
+            return jsonify({"ok": False, "msg": f"唱歌启动失败：{why}"}), 503
+
+        dur = float(payload.get("dur") or st.get("dur") or 0.0)
+        _pause_nav5020_for_motion("边唱边跳让出底盘")
+        try:
+            _ensure_motion_bridge(timeout_s=4.0)
+        except Exception:
+            pass
+        dres = {}
+        try:
+            rd = LOCAL.post(_motion_base() + "/wholebody_dance", json={
+                "loop": True,
+                "sequence": seq,
+                "max_seconds": max(6.0, dur + 1.0),
+            }, timeout=12.0)
+            dres = rd.json() if rd.content else {}
+        except Exception as e:
+            dres = {"ok": False, "msg": f"{type(e).__name__}: {e}"}
+        if not dres.get("ok"):
+            try:
+                LOCAL.post(_sensor_base() + "/music/stop", json={}, timeout=5.0)
+            except Exception:
+                pass
+            add_log(f"[music] 《{label}》配舞启动失败：{dres.get('msg', '')}（已停止唱歌）")
+            return jsonify({"ok": False, "msg": f"配舞启动失败：{dres.get('msg') or '运动桥无响应'}；已停止唱歌"}), 409
+
+        add_log(f"[music] 机器人边唱边跳《{label}》 {payload.get('dur', 0)}s（循环配舞 {len(seq)} 支）")
+        out = dict(payload)
+        out.update({"dance": True, "sequence": seq,
+                    "dance_msg": str(dres.get("msg") or ""),
+                    "dance_state": dres.get("state") or {}})
+        return jsonify(out)
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"歌曲播放失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/music/dance", methods=["POST"])
+def api_music_dance():
+    data = request.get_json(silent=True) or {}
+    seq = _music_dance_pick(data.get("sequence"))
+    if not seq:
+        return jsonify({"ok": False, "msg": "配舞 sequence 参数无效"}), 400
+    try:
+        max_s = float(data.get("max_seconds", 120.0) or 120.0)
+    except (TypeError, ValueError):
+        max_s = 120.0
+    max_s = max(4.0, min(600.0, max_s))
+    _pause_nav5020_for_motion("配舞让出底盘")
+    try:
+        rd = LOCAL.post(_motion_base() + "/wholebody_dance", json={
+            "loop": True, "sequence": seq, "max_seconds": max_s,
+        }, timeout=12.0)
+        payload = rd.json() if rd.content else {}
+        if rd.status_code == 200 and payload.get("ok"):
+            add_log(f"[music] 启动单独配舞（循环 {len(seq)} 支，最多 {max_s:.0f}s）")
+        return Response(rd.content, status=rd.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"配舞启动失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/music/stop", methods=["POST"])
+def api_music_stop():
+    ok_any = False
+    parts = []
+    try:
+        r = LOCAL.post(_sensor_base() + "/music/stop", json={}, timeout=10.0)
+        payload = r.json() if r.content else {}
+        if r.status_code == 200 and payload.get("ok"):
+            ok_any = True
+            parts.append("已停止唱歌")
+    except Exception:
+        pass
+    try:
+        if _music_motion_state().get("dancing"):
+            rm = LOCAL.post(_motion_base() + "/stop", json={}, timeout=8.0)
+            if rm.status_code == 200:
+                ok_any = True
+                parts.append("已停止配舞")
+    except Exception:
+        pass
+    if ok_any:
+        add_log(f"[music] {'；'.join(parts) if parts else '已停止表演'}")
+    return jsonify({"ok": ok_any or True, "msg": "；".join(parts) or "当前没有正在进行的表演"})
+
+
+@app.route("/api/sensors/volume", methods=["GET", "POST"])
+def api_sensors_volume():
+    try:
+        if request.method == "GET":
+            r = LOCAL.get(_sensor_base() + "/volume", timeout=12.0)
+        else:
+            data = request.get_json(silent=True) or {}
+            r = LOCAL.post(_sensor_base() + "/volume", json=data, timeout=15.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"音量接口不可用：{type(e).__name__}"}), 503
+
+
+@app.route("/api/sensors/lidar", methods=["GET"])
+def api_sensors_lidar():
+    try:
+        r = LOCAL.get(_sensor_base() + "/lidar/state", timeout=3.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"雷达状态不可用：{type(e).__name__}"}), 503
+
+
+@app.route("/api/sensors/lidar/obstacles", methods=["GET"])
+def api_sensors_lidar_obstacles():
+    try:
+        r = LOCAL.get(_sensor_base() + "/lidar/obstacles", timeout=1.5)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"避障接口不可用：{type(e).__name__}"}), 503
+
+
+@app.route("/api/sensors/airharp/note", methods=["POST"])
+def api_sensors_airharp_note():
+    data = request.get_json(silent=True) or {}
+    try:
+        r = LOCAL.post(_sensor_base() + "/airharp/note", json=data, timeout=2.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"机器人喇叭接口不可用：{type(e).__name__}"}), 503
+
+
+@app.route("/api/sensors/airharp/stop", methods=["POST"])
+def api_sensors_airharp_stop():
+    try:
+        r = LOCAL.post(_sensor_base() + "/airharp/stop", json={}, timeout=2.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"停止发声失败：{type(e).__name__}"}), 503
 
 
 @app.route("/api/sensors/mic.wav", methods=["GET"])
@@ -1895,13 +2395,71 @@ def _motion_proxy_json(path, timeout=8.0):
                     content_type="application/json; charset=utf-8")
 
 
+def _local_motion_library():
+    """动作桥未启动时直接扫描本地 motions/ 目录，保证示例动作和用户导入的动作立即可见。"""
+    mdir = _motion_dir()
+    if not os.path.isdir(mdir):
+        return []
+    out = []
+    for fn in sorted(os.listdir(mdir)):
+        if not fn.lower().endswith((".g1motion", ".npy", ".csv")):
+            continue
+        p = os.path.join(mdir, fn)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        item = {
+            "name": fn,
+            "size_kb": round(st.st_size / 1024, 1),
+            "mtime": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime)),
+            "ext": os.path.splitext(fn)[1].lower(),
+        }
+        if fn.lower().endswith(".g1motion"):
+            try:
+                import zipfile
+                with zipfile.ZipFile(p) as z:
+                    meta = json.loads(z.read("meta.json").decode("utf-8"))
+                item.update({
+                    "frames": meta.get("frames"),
+                    "fps": meta.get("fps"),
+                    "duration": meta.get("duration"),
+                    "source": meta.get("source_bvh") or meta.get("source") or "",
+                    "note": meta.get("note") or "",
+                })
+            except Exception:
+                pass
+        out.append(item)
+    return out
+
+
+def _ensure_motion_bridge(timeout_s=4.0):
+    try:
+        if LOCAL.get(_motion_base() + "/health", timeout=0.6).status_code == 200:
+            return True, "ok"
+    except Exception:
+        pass
+    ok, msg = start_motion(force_detect=False)
+    if not ok:
+        return False, msg
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        try:
+            if LOCAL.get(_motion_base() + "/health", timeout=0.5).status_code == 200:
+                return True, "ok"
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return False, "动作桥启动超时"
+
+
 @app.route("/api/motion/state", methods=["GET"])
 def api_motion_state():
     try:
         return _motion_proxy_json("/state", timeout=3.0)
     except Exception as e:  # noqa: BLE001
-        return jsonify({"ok": False, "msg": f"动作模组桥未启动（{type(e).__name__}）",
-                        "library": [], "session": None, "playing": False}), 503
+        return jsonify({"ok": False, "msg": f"动作模组桥未启动（{type(e).__name__}，下方为本地动作库）",
+                        "library": _local_motion_library(), "session": None, "playing": False}), 200
 
 
 @app.route("/api/motion/start", methods=["POST"])
@@ -1938,6 +2496,7 @@ def api_motion_play():
     name = str(data.get("name") or "").strip()
     if not name:
         return jsonify({"ok": False, "msg": "请选择要播放的动作模组"}), 400
+    _pause_nav5020_for_motion(f"播放动作 {name} 前锁停底盘")
     body = {"name": name,
             "speed": float(data.get("speed") or 0.5),
             "mode": str(data.get("mode") or "arm_sdk")}
@@ -1954,7 +2513,7 @@ def api_motion_play():
 @app.route("/api/motion/stop", methods=["POST"])
 def api_motion_stop():
     try:
-        r = LOCAL.post(_motion_base() + "/stop", timeout=10.0)
+        r = LOCAL.post(_motion_base() + "/stop", timeout=(ESTOP_CONNECT_TIMEOUT, 1.5))
         add_log("[motion] 发送停止")
         return Response(r.content, status=r.status_code,
                         content_type="application/json; charset=utf-8")
@@ -1989,14 +2548,724 @@ def api_motion_curve():
         return jsonify({"ok": False, "msg": f"取曲线失败：{type(e).__name__}"}), 503
 
 
+@app.route("/api/motion/gentle_arm", methods=["GET", "POST"])
+def api_motion_gentle_arm():
+    """FSM=200 轻柔上肢快捷动作（A 挥手 / B 展开欢迎 / C 抚胸致谢，腿脚零指令）。"""
+    try:
+        _ensure_motion_bridge(timeout_s=3.5)
+        if request.method == "GET":
+            r = LOCAL.get(_motion_base() + "/gentle_arm", timeout=5.0)
+        else:
+            data = request.get_json(silent=True) or {}
+            aid = str(data.get("action_id") or "A").strip().upper()
+            hold = float(data.get("hold_sec") or 2.4)
+            _pause_nav5020_for_motion(f"上肢动作 {aid} 前锁停底盘")
+            r = LOCAL.post(_motion_base() + "/gentle_arm",
+                           json={"action_id": aid, "hold_sec": hold}, timeout=10.0)
+            if r.status_code == 200:
+                add_log(f"[motion] 触发 FSM=200 轻柔手臂动作 {aid}")
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"轻柔动作桥未响应：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/arm_actions", methods=["GET"])
+def api_motion_arm_actions():
+    """获取宇树官方内置动作库（23 标准 + 4 长表演）。"""
+    try:
+        _ensure_motion_bridge(timeout_s=3.5)
+        return _motion_proxy_json("/arm_actions", timeout=9.0)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"动作桥未就绪：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/arm_action", methods=["POST"])
+def api_motion_arm_action():
+    """下发宇树官方内置动作指令（7106 标准动作 / 7108 长表演），由机器人固件自主执行。"""
+    data = request.get_json(silent=True) or {}
+    _pause_nav5020_for_motion("宇树内置动作前锁停底盘")
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"无法启动动作桥：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/arm_action", json=data, timeout=10.0)
+        if r.status_code == 200:
+            tag = data.get("custom_name") or f"#{data.get('action_id')}"
+            add_log(f"[motion] 已下发宇树内置动作 {tag}")
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"触发宇树内置动作失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/wholebody_dance", methods=["GET", "POST"])
+def api_motion_wholebody_dance():
+    """FSM=200/802 全身手脚联动舞蹈（原厂 RL 平衡器步法 + arm_sdk 上肢同步）。"""
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"无法启动动作桥：{msg_b}"}), 503
+        if request.method == "GET":
+            r = LOCAL.get(_motion_base() + "/wholebody_dance", timeout=5.0)
+        else:
+            data = request.get_json(silent=True) or {}
+            if not bool(data.get("dry", False)):
+                _pause_nav5020_for_motion("全身舞蹈让出底盘")
+            r = LOCAL.post(_motion_base() + "/wholebody_dance", json=data, timeout=10.0)
+            if r.status_code == 200:
+                did = data.get("dance_id") or data.get("id") or "sway_groove"
+                add_log(f"[motion] 启动全身手脚联动舞蹈：{did}")
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"全身舞蹈触发失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/airharp/state", methods=["GET"])
+def api_motion_airharp_state():
+    try:
+        r = LOCAL.get(_motion_base() + "/airharp/state", timeout=2.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "active": False, "msg": f"动作桥未连接：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/airharp/start", methods=["POST"])
+def api_motion_airharp_start():
+    data = request.get_json(silent=True) or {}
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"无法启动动作桥：{msg_b}"}), 503
+        if not bool(data.get("dry", False)):
+            _pause_nav5020_for_motion("隔空空气琴指挥让出底盘")
+        r = LOCAL.post(_motion_base() + "/airharp/start", json=data, timeout=8.0)
+        if r.status_code == 200:
+            add_log("[airharp] 已开启隔空空气琴 G1 双臂指挥联动")
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"隔空空气琴启动失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/airharp/target", methods=["POST"])
+def api_motion_airharp_target():
+    data = request.get_json(silent=True) or {}
+    try:
+        r = LOCAL.post(_motion_base() + "/airharp/target", json=data, timeout=1.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"目标下发失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/airharp/stop", methods=["POST"])
+def api_motion_airharp_stop():
+    try:
+        r = LOCAL.post(_motion_base() + "/airharp/stop", json={}, timeout=3.0)
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"停止失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/motion/gait_profile", methods=["POST"])
+def api_motion_gait_profile():
+    """套用宇树固件轻柔步态（API 7107 低速档 + API 7103 降低抬脚高度 + API 7102 正常平衡）。"""
+    data = request.get_json(silent=True) or {}
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"无法启动动作桥：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/gait_profile", json=data, timeout=8.0)
+        if r.status_code == 200:
+            add_log("[motion] 已套用轻柔步态参数")
+        return Response(r.content, status=r.status_code,
+                        content_type="application/json; charset=utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "msg": f"轻柔步态下发失败：{type(e).__name__}"}), 503
+
 
 # ======================================================================
-# 本地大模型：Ollama / qwen3:8b
-# ----------------------------------------------------------------------
-#  方案里"云端大模型"这一步落到本机就是 Ollama：默认 127.0.0.1:11434，
-#  模型 qwen3:8b。qwen3 是会思考的模型，必须带 think=false，否则
-#  JSON 会被 thinking 占满、content 为空。也兼容 OpenAI 风格接口。
+# G1 导航与接待控制台（:5020 reception_app.py）生命周期管理
 # ======================================================================
+_reception_nav_proc = None
+_reception_nav_lock = threading.Lock()
+RECEPTION_NAV_PORT = 5020
+
+
+def _reception_nav_script():
+    cands = [
+        os.path.join(PKG_ROOT, "激光雷达_交接包_2026-12-22", "reception_app.py"),
+        os.path.join(PKG_ROOT, "G1_交接包_2026-12-21", "reception_app.py"),
+        os.path.join(PKG_ROOT, "reception_app.py"),
+    ]
+    for p in cands:
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+LIDAR_STUDIO_PORT = 8770
+_lidar_studio_proc = None
+_lidar_studio_lock = threading.Lock()
+
+
+def _lidar_studio_script():
+    cands = [
+        os.path.join(PKG_ROOT, "激光雷达_交接包_2026-12-22", "lidar_studio", "server.py"),
+        os.path.join(PKG_ROOT, "lidar_studio", "server.py"),
+    ]
+    for p in cands:
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def _lidar_studio_alive(timeout=0.8):
+    try:
+        r = LOCAL.get(f"http://127.0.0.1:{LIDAR_STUDIO_PORT}/api/v1/health", timeout=timeout)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+def start_lidar_studio(wait_ready=True):
+    global _lidar_studio_proc
+    if _lidar_studio_alive(timeout=0.6):
+        return True, f"黑白雷达探测站已就绪 (:{LIDAR_STUDIO_PORT})"
+    script = _lidar_studio_script()
+    if not script:
+        return False, "未找到 lidar_studio/server.py"
+    py = None
+    for cand in _candidate_pythons():
+        if os.path.exists(cand):
+            py = cand
+            break
+    if not py:
+        return False, "未找到桥接 Python（bridge_env/python.exe）"
+    with _lidar_studio_lock:
+        if _lidar_studio_alive(timeout=0.5):
+            return True, f"黑白雷达探测站已就绪 (:{LIDAR_STUDIO_PORT})"
+        work_dir = os.path.dirname(script)
+        log_dir = os.path.join(work_dir, "output")
+        os.makedirs(log_dir, exist_ok=True)
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        flags = 0x08000000 | 0x00000200 if os.name == "nt" else 0
+        try:
+            lf = open(os.path.join(log_dir, "studio.log"), "ab", buffering=0)
+            _lidar_studio_proc = subprocess.Popen(
+                [py, "-u", script, "--port", str(LIDAR_STUDIO_PORT)],
+                cwd=work_dir, stdout=lf, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, env=env, creationflags=flags,
+            )
+            add_log(f"[lidar8770] 已启动黑白雷达探测站 pid={_lidar_studio_proc.pid}")
+        except Exception as e:
+            return False, f"启动 8770 失败：{type(e).__name__}: {e}"
+    if wait_ready:
+        for _ in range(20):
+            if _lidar_studio_alive(timeout=0.6):
+                return True, f"黑白雷达探测站已启动 (:{LIDAR_STUDIO_PORT})"
+            time.sleep(0.25)
+        return False, "8770 启动超时"
+    return True, "正在启动黑白雷达探测站"
+
+
+def _reception_nav_alive(timeout=1.2):
+    try:
+        r = LOCAL.get(f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/whoami", timeout=timeout)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+def start_reception_nav(wait_ready=True):
+    global _reception_nav_proc
+    url = f"http://127.0.0.1:{RECEPTION_NAV_PORT}/"
+    if _reception_nav_alive():
+        return True, f"导航接待台已就绪 ({url})"
+    script = _reception_nav_script()
+    if not script:
+        return False, "未找到 G1_交接包_2026-12-21/reception_app.py"
+    py = None
+    for cand in _candidate_pythons():
+        if os.path.exists(cand):
+            py = cand
+            break
+    if not py:
+        return False, "未找到桥接 Python（bridge_env/python.exe）"
+
+    with _reception_nav_lock:
+        if _reception_nav_alive():
+            return True, f"导航接待台已就绪 ({url})"
+        work_dir = os.path.dirname(script)
+        log_dir = os.path.join(work_dir, "output")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "app.log")
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        flags = 0x08000000 | 0x00000200 if os.name == "nt" else 0
+        try:
+            lf = open(log_path, "ab", buffering=0)
+            _reception_nav_proc = subprocess.Popen(
+                [py, "-u", script, "--port", str(RECEPTION_NAV_PORT)],
+                cwd=work_dir, stdout=lf, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, env=env, creationflags=flags,
+            )
+            add_log(f"[nav5020] 已启动 G1 导航接待台 pid={_reception_nav_proc.pid} -> {url}")
+        except Exception as e:
+            return False, f"启动 5020 失败：{type(e).__name__}: {e}"
+
+    if wait_ready:
+        for _ in range(30):
+            if _reception_nav_alive(timeout=0.8):
+                return True, f"导航接待台已启动 ({url})"
+            if _reception_nav_proc is not None and _reception_nav_proc.poll() is not None:
+                return False, f"5020 启动后立即退出 (rc={_reception_nav_proc.returncode})，请看 output/app.log"
+            time.sleep(0.25)
+        return False, "5020 启动超时，请查看 G1_交接包_2026-12-21/output/app.log"
+    return True, f"正在启动导航接待台 ({url})"
+
+
+def stop_reception_nav():
+    global _reception_nav_proc
+    _pause_nav5020_for_motion("停止导航台")
+    with _reception_nav_lock:
+        p = _reception_nav_proc
+        _reception_nav_proc = None
+    stopped_any = False
+    if p is not None and p.poll() is None:
+        try:
+            p.terminate()
+            p.wait(timeout=2.5)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        stopped_any = True
+    if _reception_nav_alive(timeout=0.4):
+        if _kill_port_listener(RECEPTION_NAV_PORT):
+            stopped_any = True
+    if stopped_any:
+        add_log("[nav5020] 已停止 G1 导航接待台 (:5020)")
+    return True, "已停止"
+
+
+@app.route("/api/reception_nav/status", methods=["GET"])
+def api_reception_nav_status():
+    up = _reception_nav_alive(timeout=0.8)
+    return jsonify({
+        "ok": True,
+        "running": up,
+        "port": RECEPTION_NAV_PORT,
+        "url": f"http://127.0.0.1:{RECEPTION_NAV_PORT}/",
+        "script": _reception_nav_script(),
+    })
+
+
+@app.route("/api/reception_nav/start", methods=["POST"])
+def api_reception_nav_start():
+    ok, msg = start_reception_nav(wait_ready=True)
+    return jsonify({
+        "ok": ok,
+        "msg": msg,
+        "url": f"http://127.0.0.1:{RECEPTION_NAV_PORT}/",
+    }), (200 if ok else 500)
+
+
+@app.route("/api/reception_nav/stop", methods=["POST"])
+def api_reception_nav_stop():
+    ok, msg = stop_reception_nav()
+    return jsonify({"ok": ok, "msg": msg})
+
+
+# ======================================================================
+# 2026-12-22 新增：全流程机器人运控 & 户外轻步规划统一接口（5000 一站直控）
+# ======================================================================
+NAV5020_ALLOWED_PATHS = {
+    "state", "start", "stop", "bringup", "estop", "estop/release",
+    "goal", "route", "speed_profile", "gait_gentle", "fsm/switch",
+    "profile", "voice", "home", "keepout", "checkpoint", "cloud",
+    "routes", "routes/parse", "routes/save", "routes/delete",
+    "patrol/profile", "patrol/start", "patrol/stop", "patrol/pause",
+    "patrol/resume", "patrol/home", "patrol/walk_line",
+    "patrol/return_home", "patrol/local_reception",
+    "lidar/detections",
+    "reception/start", "reception/begin", "reception/abort",
+}
+
+
+def _ov_fetch(fn):
+    try:
+        return fn(), None
+    except Exception as e:  # noqa: BLE001
+        return None, e
+
+
+@app.route("/api/robot/overview", methods=["GET"])
+def api_robot_overview():
+    """聚合 5011(传感) + 5012(FSM/步态/规划/动作) + 5020(导航/避障/巡逻) 的一站式状态。
+    低延迟版：下游 GET 并行请求（路径与参数不变），单个超时收紧到 1.0s。"""
+    fresh = (request.args.get("fresh") or "0") == "1"
+    out = {"ok": True, "sensor": None, "fsm": None, "plan": None, "nav5020": None, "ts": time.time()}
+    t0 = time.perf_counter()
+    jobs = {
+        "sensor": _OVERVIEW_POOL.submit(_ov_fetch, lambda: LOCAL.get(_sensor_base() + "/state", timeout=(0.3, 1.0))),
+        "fsm": _OVERVIEW_POOL.submit(_ov_fetch, lambda: LOCAL.get(
+            _motion_base() + "/fsm", params={"fresh": "1" if fresh else "0"}, timeout=(0.3, 1.0))),
+        "plan": _OVERVIEW_POOL.submit(_ov_fetch, lambda: LOCAL.get(_motion_base() + "/plan/state", timeout=(0.3, 1.0))),
+        "nav": _OVERVIEW_POOL.submit(_ov_fetch, lambda: LOCAL.get(
+            f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/state", timeout=(0.3, 1.0))),
+        "lidar": _OVERVIEW_POOL.submit(_ov_fetch, lambda: LOCAL.get(
+            f"http://127.0.0.1:{LIDAR_STUDIO_PORT}/api/v1/detections", timeout=(0.3, 1.0))),
+    }
+    _futures_wait(list(jobs.values()), timeout=1.6)
+    got = {}
+    for k, f in jobs.items():
+        if f.done():
+            got[k] = f.result()
+        else:
+            got[k] = (None, TimeoutError("overview timeout"))
+
+    r, err = got["sensor"]
+    if err is not None:
+        out["sensor"] = {"ok": False, "msg": "传感器桥 5011 未响应"}
+    elif r.status_code == 200:
+        try:
+            sj = r.json()
+            out["sensor"] = {
+                "ok": True,
+                "dds": sj.get("dds"),
+                "link": sj.get("link"),
+                "battery": sj.get("battery"),
+                "lidar": {
+                    "online": (sj.get("lidar") or {}).get("online"),
+                    "fps": (sj.get("lidar") or {}).get("frames_per_sec"),
+                    "cloud_age_ms": (sj.get("lidar") or {}).get("cloud_age_ms"),
+                },
+            }
+        except Exception:
+            out["sensor"] = {"ok": False, "msg": "传感器桥 5011 未响应"}
+
+    r, err = got["fsm"]
+    if err is not None:
+        out["fsm"] = {"ok": False, "msg": f"动作桥 5012 未响应：{type(err).__name__}"}
+    elif r.status_code == 200:
+        try:
+            out["fsm"] = r.json()
+        except Exception as e:
+            out["fsm"] = {"ok": False, "msg": f"动作桥 5012 未响应：{type(e).__name__}"}
+
+    r, err = got["plan"]
+    if err is not None:
+        out["plan"] = {"ok": False}
+    elif r.status_code == 200:
+        try:
+            out["plan"] = r.json()
+        except Exception:
+            out["plan"] = {"ok": False}
+
+    r, err = got["nav"]
+    if err is None and r.status_code == 200:
+        try:
+            nj = r.json()
+            out["nav5020"] = {
+                "ok": True,
+                "running": nj.get("running"),
+                "dry": nj.get("dry"),
+                "profile": (nj.get("nav") or {}).get("profile") or nj.get("profile"),
+                "bringup": nj.get("bringup"),
+                "pose_diag": nj.get("pose_diag"),
+                "patrol": nj.get("patrol"),
+                "routes": nj.get("routes") or [],
+                "voice": nj.get("voice"),
+                "keepouts": nj.get("keepouts") or [],
+                "map_meta": nj.get("map_meta"),
+                "nav": nj.get("nav"),
+                "logs": (nj.get("logs") or [])[-12:],
+            }
+        except Exception:
+            out["nav5020"] = {"ok": False, "running": False, "msg": "导航台 5020 未启动"}
+    else:
+        out["nav5020"] = {"ok": False, "running": False, "msg": "导航台 5020 未启动"}
+
+    rl, errl = got["lidar"]
+    if errl is not None:
+        out["lidar_detections"] = None
+    elif rl.status_code == 200:
+        try:
+            out["lidar_detections"] = rl.json()
+        except Exception:
+            out["lidar_detections"] = None
+    out["estop_latched"] = _estop_latched()
+    out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return jsonify(out)
+
+
+@app.route("/api/robot/bringup", methods=["POST"])
+def api_robot_bringup():
+    """从冷态/蹲姿一键安全起立并切奔跑模式 (801) 或站立平衡 (200)，自动套轻步态。"""
+    data = request.get_json(silent=True) or {}
+    _pause_nav5020_for_motion("起立前暂停导航")
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"动作桥未就绪：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/bringup", json=data, timeout=30.0)
+        try:
+            pj = r.json()
+            add_log(f"[robot] 一键起立 -> {pj.get('msg', '')}")
+        except Exception:
+            pass
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"起立请求失败：{type(e).__name__}: {e}"}), 503
+
+
+@app.route("/api/robot/fsm", methods=["POST"])
+def api_robot_fsm():
+    """安全切换机器人模式（run=801 奔跑模式 / walk=200 站立平衡 / stop / release_arm；绝不 Damp）。"""
+    data = request.get_json(silent=True) or {}
+    _pause_nav5020_for_motion("模式切换前暂停导航")
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"动作桥未就绪：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/fsm/switch", json=data, timeout=15.0)
+        try:
+            pj = r.json()
+            add_log(f"[robot] 模式切换({data.get('mode')}) -> {pj.get('msg', '')}")
+        except Exception:
+            pass
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"模式切换失败：{type(e).__name__}: {e}"}), 503
+
+
+@app.route("/api/robot/arm_sdk_release", methods=["POST"])
+def api_robot_arm_sdk_release():
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"动作桥未就绪：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/arm_sdk/release", json={}, timeout=6.0)
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"释放 arm_sdk 失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/robot/move_step", methods=["POST"])
+def api_robot_move_step():
+    """户外轻步单步点动（前进/后退/左右移/左右轻转，带软斜坡与激光雷达前向障碍保护）。"""
+    data = request.get_json(silent=True) or {}
+    if not bool(data.get("dry", False)):
+        _pause_nav5020_for_motion("单步点动让出底盘")
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"动作桥未就绪：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/move_step", json=data, timeout=10.0)
+        if r.status_code == 200:
+            add_log(f"[robot] 单步轻走：{data.get('direction')} dist={data.get('dist_m')} deg={data.get('deg')}")
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"单步执行失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/robot/plan/state", methods=["GET"])
+def api_robot_plan_state():
+    try:
+        r = LOCAL.get(_motion_base() + "/plan/state", timeout=3.0)
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"动作桥未响应：{type(e).__name__}"}), 503
+
+
+@app.route("/api/robot/plan/run", methods=["POST"])
+def api_robot_plan_run():
+    data = request.get_json(silent=True) or {}
+    if not bool(data.get("dry", False)):
+        _pause_nav5020_for_motion("运动规划让出底盘")
+    try:
+        ok_b, msg_b = _ensure_motion_bridge(timeout_s=4.0)
+        if not ok_b:
+            return jsonify({"ok": False, "msg": f"动作桥未就绪：{msg_b}"}), 503
+        r = LOCAL.post(_motion_base() + "/plan/run", json=data, timeout=10.0)
+        if r.status_code == 200:
+            add_log(f"[robot] 启动运动规划：{data.get('name') or data.get('preset_id') or '自定义'}")
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"规划启动失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/robot/plan/stop", methods=["POST"])
+def api_robot_plan_stop():
+    try:
+        r = LOCAL.post(_motion_base() + "/plan/stop", json={}, timeout=(ESTOP_CONNECT_TIMEOUT, 1.5))
+        add_log("[robot] 停止运动规划（StopMove）")
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"停止规划失败：{type(e).__name__}"}), 503
+
+
+@app.route("/api/robot/estop", methods=["POST"])
+def api_robot_estop():
+    """全局联动急停：同时停 5020 导航急停 + 停 5012 舞蹈/动作/规划 + 停 5011 音乐（绝不 Damp）。
+    低延迟版：先锁定主控台，再并行下发三条停止指令（路径/方法/请求体与原版一致）。"""
+    _latch_estop("全局急停")
+    to = (ESTOP_CONNECT_TIMEOUT, ESTOP_READ_TIMEOUT)
+    results, elapsed = _parallel_stop([
+        ("motion", lambda: LOCAL.post(_motion_base() + "/stop", json={}, timeout=to)),
+        ("nav5020", lambda: LOCAL.post(f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/estop",
+                                       json={"reason": "时迁主控台全局急停"}, timeout=to)),
+        ("music", lambda: LOCAL.post(_sensor_base() + "/music/stop", json={}, timeout=to)),
+    ])
+    labels = {"motion": "动作桥", "nav5020": "导航5020", "music": "音乐"}
+
+    def _desc(k):
+        r = results[k]
+        if r["ok"]:
+            return f"{labels[k]}:{r['status']}"
+        return f"{labels[k]}:{r['msg'] or r['state']}"
+
+    parts = " / ".join(_desc(k) for k in ("motion", "nav5020", "music"))
+    motion_ok = results["motion"]["ok"]
+    nav = results["nav5020"]
+    # 5020 未启动（连接被拒绝）时它不可能在驱动底盘，不算失败；超时/报错算失败
+    nav_ok = nav["ok"] or nav["state"] == "unreachable"
+    ok = bool(motion_ok and nav_ok)
+    if ok:
+        msg = f"全局急停已生效（StopMove，未卸力）｜{parts}｜{elapsed:.0f}ms"
+    else:
+        bad = [labels[k] for k in ("motion", "nav5020") if not (results[k]["ok"] or (k == "nav5020" and nav_ok))]
+        msg = f"⚠ 急停未完全确认：{'、'.join(bad)} 未响应，请立即使用遥控器/机身急停！｜{parts}｜{elapsed:.0f}ms"
+    add_log(f"[ESTOP] {'全局联动急停已触发' if ok else '全局急停部分失败'}（仅 StopMove，未卸力）｜{parts}｜{elapsed:.0f}ms")
+    return jsonify({
+        "ok": ok,
+        "msg": msg,
+        "estop_latched": True,
+        "elapsed_ms": elapsed,
+        "results": results,
+        "partial": not ok,
+    })
+
+
+@app.route("/api/robot/estop/release", methods=["POST"])
+def api_robot_estop_release():
+    """解除主控台侧急停锁定（只解除主控台拦截，不向任何桥/机器人发送指令）。"""
+    with _ESTOP_LOCK:
+        ESTOP_LATCH["latched"] = False
+        ESTOP_LATCH["released_at"] = time.time()
+    add_log("[ESTOP] 已解除主控台急停锁定（5020 导航急停如已锁存，请另行点「解除导航急停」）")
+    return jsonify({"ok": True, "estop_latched": False,
+                    "msg": "已解除主控台急停锁定，可以重新下发运动指令"})
+
+
+@app.route("/api/lidar/studio/start", methods=["POST"])
+def api_lidar_studio_start():
+    ok, msg = start_lidar_studio(wait_ready=True)
+    return jsonify({"ok": ok, "msg": msg, "port": LIDAR_STUDIO_PORT}), (200 if ok else 500)
+
+
+@app.route("/api/lidar/detections", methods=["GET"])
+def api_lidar_detections():
+    """实时机器视角目标识别（优先 8770 黑白探测站，降级 5020）。"""
+    for url in (
+        f"http://127.0.0.1:{LIDAR_STUDIO_PORT}/api/v1/detections",
+        f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/lidar/detections",
+    ):
+        try:
+            r = LOCAL.get(url, timeout=1.5)
+            if r.status_code == 200:
+                return Response(r.content, status=200, content_type="application/json; charset=utf-8",
+                                headers={"Cache-Control": "no-store"})
+        except Exception:
+            continue
+    return jsonify({"ok": False, "robot_can_see": False, "verdict": "黑白探测站 (8770) 未启动", "objects": []})
+
+
+@app.route("/api/lidar/map_bw.png", methods=["GET"])
+@app.route("/api/nav/map_bw.png", methods=["GET"])
+def api_lidar_map_bw_png():
+    """实时黑白机器占据栅格 PNG（白=可通行 / 黑=障碍物 / 灰=未探测）。"""
+    for url in (
+        f"http://127.0.0.1:{LIDAR_STUDIO_PORT}/api/map_bw.png",
+        f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/map_bw.png",
+        f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/map.png",
+    ):
+        try:
+            r = LOCAL.get(url, timeout=2.0)
+            if r.status_code == 200 and r.content[:8] == b"\x89PNG\r\n\x1a\n":
+                return Response(r.content, status=200, content_type="image/png",
+                                headers={"Cache-Control": "no-store"})
+        except Exception:
+            continue
+    return Response(b"", status=503)
+
+
+@app.route("/api/nav/map.png", methods=["GET"])
+def api_nav_map_png():
+    try:
+        r = LOCAL.get(f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/map.png", timeout=2.5)
+        return Response(r.content, status=r.status_code,
+                        content_type=r.headers.get("Content-Type", "image/png"),
+                        headers={"Cache-Control": "no-store"})
+    except Exception:
+        return Response(b"", status=503)
+
+
+@app.route("/api/nav/<path:subpath>", methods=["GET", "POST"])
+def api_nav_proxy(subpath):
+    sub = str(subpath or "").strip("/")
+    if sub not in NAV5020_ALLOWED_PATHS:
+        return jsonify({"ok": False, "msg": f"不支持的导航接口：{sub}"}), 404
+    if not _reception_nav_alive(timeout=0.6):
+        if request.method == "POST" and sub in (
+            "start", "bringup", "profile", "patrol/profile", "patrol/start",
+            "patrol/walk_line", "routes/parse", "routes/save", "voice",
+        ):
+            ok_s, msg_s = start_reception_nav(wait_ready=True)
+            if not ok_s:
+                return jsonify({"ok": False, "msg": f"导航台 5020 自动启动失败：{msg_s}"}), 503
+        else:
+            return jsonify({"ok": False, "msg": "导航台 5020 未启动，请先点启动导航台"}), 503
+    url = f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/{sub}"
+    try:
+        if request.method == "GET":
+            r = LOCAL.get(url, timeout=4.0)
+        else:
+            body = request.get_json(silent=True) or {}
+            # 动作与行走互锁保护：5012 正在做动作时禁止下发任何移动指令，防并发摔倒
+            if sub in ("goal", "route", "patrol/start", "patrol/walk_line", "patrol/resume", "patrol/home", "patrol/return_home"):
+                if not bool(body.get("dry", False)):
+                    busy, busy_why = _motion_5012_busy()
+                    if busy:
+                        return jsonify({"ok": False, "msg": f"⛔ 安全互锁拦截：{busy_why}，禁止同时走路（防止摔倒）！请等动作结束或先停止动作。"}), 409
+            to = 30.0 if sub in ("start", "bringup", "fsm/switch") else 10.0
+            r = LOCAL.post(url, json=body, timeout=to)
+        return Response(r.content, status=r.status_code, content_type="application/json; charset=utf-8")
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"导航台 5020 通信失败：{type(e).__name__}: {e}"}), 503
+
+
+
+# ======================================================================
+# 本地大模型：随包 Ollama / 千逐 9B（qianzhu-9b）
+# ----------------------------------------------------------------------
+#  控制台自带推理运行时（<包根>\ollama）与千逐 9B 模型
+#  （<包根>\ollama_models），默认 127.0.0.1:11434，模型 qianzhu-9b:latest。
+#  千逐 9B 带思考能力，必须带 think=false，否则 JSON 会被 thinking 占满、
+#  content 为空。也兼容 OpenAI 风格接口。
+# ======================================================================
+PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUNDLED_OLLAMA_EXE = os.path.join(PKG_ROOT, "ollama", "ollama.exe")
+BUNDLED_MODELS_DIR = os.path.join(PKG_ROOT, "ollama_models")
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 TICKET_FILE = os.path.join(DATA_DIR, "tickets.csv")
 TICKET_FIELDS = ["id", "code", "memory", "pattern", "pose", "text", "created", "status"]
@@ -2012,8 +3281,40 @@ def _llm_base():
     return str(_llm_cfg().get("apiurl") or "http://127.0.0.1:11434").rstrip("/")
 
 
+def _llm_model_cfg():
+    """配置里写的模型名（找不到已安装的千逐模型时兜底）。"""
+    return str(_llm_cfg().get("model") or "shiqian-qianzhu-9b:latest")
+
+
+def _model_mtime(m):
+    """Ollama 模型记录的 modified_at 时间戳；解析不了按 0 算（纯函数）。"""
+    raw = str((m or {}).get("modified_at") or "")
+    try:
+        s = re.sub(r"(\.\d{6})\d+", r"\1", raw).replace("Z", "+00:00")
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _pick_latest_model(models, fallback):
+    """从 Ollama 模型记录里挑最新的千逐系模型（纯函数），没有就回退配置名。"""
+    cand = [m for m in (models or [])
+            if isinstance(m, dict) and m.get("name")
+            and any(k in str(m["name"]).lower() for k in ("qianzhu", "shiqian"))]
+    if not cand:
+        return fallback
+    return max(cand, key=lambda m: (_model_mtime(m), str(m["name"])))["name"]
+
+
 def _llm_model():
-    return str(_llm_cfg().get("model") or "qwen3:8b")
+    """动态选模：Ollama 模式自动用已安装的最新千逐模型，非 Ollama 用配置名。"""
+    fallback = _llm_model_cfg()
+    if _llm_provider() != "ollama":
+        return fallback
+    try:
+        return _pick_latest_model(_ollama_models(_llm_base()), fallback)
+    except Exception:  # noqa: BLE001
+        return fallback
 
 
 def _llm_provider():
@@ -2024,6 +3325,28 @@ def _llm_provider():
     return "ollama" if ("11434" in base or "ollama" in base) else "openai"
 
 
+def _llm_port():
+    m = re.match(r"^https?://[^/:]+:(\d+)", _llm_base())
+    return int(m.group(1)) if m else 11434
+
+
+def _ollama_models(base):
+    """取 Ollama 已安装的模型记录（含 modified_at）；连不上会抛异常。"""
+    r = LOCAL.get(base + "/api/tags", timeout=1.0)
+    r.raise_for_status()
+    return [m for m in (r.json().get("models") or []) if isinstance(m, dict)]
+
+
+def _ollama_tags(base):
+    """取 Ollama 已安装的模型名列表；连不上会抛异常。"""
+    return [m.get("name") for m in _ollama_models(base)]
+
+
+def _model_in_list(model, models):
+    return model in models or any(
+        model.split(":")[0] == (m or "").split(":")[0] for m in models)
+
+
 def llm_chat(messages, json_mode=False, timeout=None, temperature=0.7, max_tokens=400):
     """统一对话入口：默认本机 Ollama，可切 OpenAI 兼容接口。"""
     cfg = _llm_cfg()
@@ -2031,7 +3354,8 @@ def llm_chat(messages, json_mode=False, timeout=None, temperature=0.7, max_token
     base, model, provider = _llm_base(), _llm_model(), _llm_provider()
     if provider == "ollama":
         payload = {"model": model, "messages": messages, "stream": False, "think": False,
-                   "options": {"temperature": temperature, "num_predict": max_tokens}}
+                   "keep_alive": -1,
+                   "options": {"temperature": temperature, "num_predict": max_tokens, "num_ctx": 2048}}
         if json_mode:
             payload["format"] = "json"
         r = LOCAL.post(base + "/api/chat", json=payload, timeout=timeout)
@@ -2051,22 +3375,26 @@ def llm_chat(messages, json_mode=False, timeout=None, temperature=0.7, max_token
 
 @app.route("/api/llm/status", methods=["GET"])
 def api_llm_status():
-    base, model, provider = _llm_base(), _llm_model(), _llm_provider()
+    base, provider = _llm_base(), _llm_provider()
+    configured = _llm_model_cfg()
+    model = configured
     models, ok, msg = [], False, ""
     t0 = time.time()
     try:
         if provider == "ollama":
-            r = LOCAL.get(base + "/api/tags", timeout=3.0)
-            models = [m.get("name") for m in (r.json().get("models") or [])]
-            ok = model in models or any(model.split(":")[0] == (m or "").split(":")[0] for m in models)
-            msg = "本机 Ollama 就绪" if ok else f"Ollama 在跑，但没有模型 {model}"
+            records = _ollama_models(base)
+            models = [m.get("name") for m in records]
+            model = _pick_latest_model(records, configured)
+            ok = _model_in_list(model, models)
+            msg = "本机千逐模型就绪" if ok else f"Ollama 在跑，但没有模型 {model}"
         else:
+            models = [model]
             ok, msg = True, "外部接口（未探测）"
     except Exception as e:  # noqa: BLE001
-        msg = f"连不上 {base}（{type(e).__name__}）· 先启动 Ollama"
+        msg = f"连不上 {base}（{type(e).__name__}）· 点「启动模型」拉起随包千逐模型"
     return jsonify({"ok": ok, "msg": msg, "data": {
-        "provider": provider, "model": model, "base": base,
-        "models": models, "latency_ms": int((time.time() - t0) * 1000)}})
+        "provider": provider, "model": model, "configured_model": configured,
+        "base": base, "models": models, "latency_ms": int((time.time() - t0) * 1000)}})
 
 
 # ---------------- 小票与礼品码 ----------------
@@ -2146,32 +3474,59 @@ RECEPTION_SYSTEM = (
 
 @app.route("/api/llm/start", methods=["POST"])
 def api_llm_start():
-    """没连上本机 Ollama 时，自己把 `ollama serve` 拉起来（已退出则重启）。"""
+    """没连上本机模型服务时，拉起随包的 Ollama（没有随包才用系统安装的）。"""
     base = _llm_base()
+    model = _llm_model_cfg()
     try:
-        LOCAL.get(base + "/api/tags", timeout=1.0)
-        return jsonify({"ok": True, "msg": "模型服务已在运行"})
+        records = _ollama_models(base)
     except Exception:
-        pass
-    exe = shutil.which("ollama") or os.path.expanduser(
-        r"~\AppData\Local\Programs\Ollama\ollama.exe")
-    if not os.path.exists(exe) and not shutil.which("ollama"):
-        return jsonify({"ok": False, "msg": "没找到 ollama，可执行文件不在 PATH 里"}), 404
+        records = None
+    if records is not None:
+        names = [m.get("name") for m in records]
+        model = _pick_latest_model(records, model)
+        if _model_in_list(model, names):
+            return jsonify({"ok": True, "msg": f"模型服务已在运行（{model}）"})
+        return jsonify({"ok": False, "msg": f"端口上已有别的 Ollama 在运行，但没有模型 {model}"}), 409
+
+    bundled = os.path.exists(BUNDLED_OLLAMA_EXE)
+    if bundled:
+        exe = BUNDLED_OLLAMA_EXE
+    else:
+        exe = shutil.which("ollama") or os.path.expanduser(
+            r"~\AppData\Local\Programs\Ollama\ollama.exe")
+        if not os.path.exists(exe):
+            return jsonify({"ok": False, "msg": "没找到随包 ollama，可执行文件也不在 PATH 里"}), 404
+
+    env = dict(os.environ)
+    env["OLLAMA_VULKAN"] = "0"
+    env["OLLAMA_KEEP_ALIVE"] = "-1"
+    env["OLLAMA_CONTEXT_LENGTH"] = "2048"
+    if os.path.isdir(BUNDLED_MODELS_DIR):
+        env["OLLAMA_MODELS"] = BUNDLED_MODELS_DIR
+    m = re.match(r"^https?://([^/]+)", base)
+    if m:
+        env["OLLAMA_HOST"] = m.group(1)
     try:
         flags = 0x08000000 if os.name == "nt" else 0      # CREATE_NO_WINDOW
-        subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, creationflags=flags)
-        add_log("[llm] 已拉起 ollama serve，等待就绪 …")
+        subprocess.Popen([exe, "serve"], env=env, cwd=os.path.dirname(exe),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=flags)
+        add_log(f"[llm] 已拉起{'随包' if bundled else '系统'} Ollama serve，等待就绪 …")
     except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "msg": f"启动失败：{e}"}), 500
     t0 = time.time()
-    while time.time() - t0 < 20:
+    while time.time() - t0 < 60:
         try:
-            LOCAL.get(base + "/api/tags", timeout=1.0)
-            return jsonify({"ok": True, "msg": "模型服务已就绪"})
+            records = _ollama_models(base)
+            names = [m.get("name") for m in records]
+            latest = _pick_latest_model(records, model)
+            if _model_in_list(latest, names):
+                return jsonify({"ok": True, "msg": (
+                    f"随包千逐模型已就绪（{latest}）" if bundled else f"模型服务已就绪（{latest}）")})
         except Exception:
-            time.sleep(0.8)
-    return jsonify({"ok": False, "msg": "20 秒内没起来，检查 Ollama 是否被杀软拦住"}), 504
+            pass
+        time.sleep(0.8)
+    return jsonify({"ok": False, "msg": f"60 秒内没等到模型 {model} 就绪，检查是否被安全软件拦住"}), 504
 
 
 def _reception_generate(text, poses):
@@ -2192,7 +3547,7 @@ def _reception_generate(text, poses):
     except Exception as e:  # noqa: BLE001
         fallback = True
         info = {"memory": text[:15], "pattern": "star",
-                "pose": (poses[0].get("id") if poses else ""),
+                "pose": "",
                 "reply": "这句话，我记住了。"}
         add_log(f"[reception] 大模型不可用，走兜底模板：{type(e).__name__}")
     memory = str(info.get("memory") or text).strip()[:24]
@@ -2203,7 +3558,7 @@ def _reception_generate(text, poses):
     if not poses:
         pose = ""                      # 动作库为空就别瞎指一个不存在的动作
     elif pose not in [p.get("id") for p in poses]:
-        pose = poses[0].get("id")
+        pose = ""
     ticket = {
         "id": _next_ticket_id(),
         "code": _alloc_code(),
@@ -2275,14 +3630,21 @@ RC_AUTO = {
 RC_AUTO_LOCK = threading.RLock()
 
 
+def _rc_is_locomotion(name):
+    """全身走路类动作（36 列 rl_sar CSV / 名字带走路）不能当上肢姿势回放：
+    arm_sdk 只驱动腰和双臂，会把走路步态的腰部前倾套到站立的机器人上，表现为一直弯腰。"""
+    n = str(name or "").lower()
+    return n.endswith(".csv") or "走路" in n or "walk" in n
+
+
 def _rc_poses():
-    """姿势候选只来自动作库（.g1motion / 36 列 rl_sar CSV），不再有假占位。"""
+    """姿势候选只来自动作库里适合上肢回放的动作，排除全身走路轨迹。"""
     poses = []
     try:
         r = LOCAL.get(_motion_base() + "/state", timeout=1.0)
         for item in (r.json().get("library") or [])[:24]:
             name = item.get("name") or ""
-            if name:
+            if name and not _rc_is_locomotion(name):
                 poses.append({"id": name,
                               "name": name.replace(".g1motion", "").replace(".csv", "")})
     except Exception:
@@ -2292,6 +3654,9 @@ def _rc_poses():
 
 def _rc_auto_pose(pose):
     if not pose:
+        return
+    if _rc_is_locomotion(pose):
+        add_log(f"[auto] 跳过全身走路动作 {pose}（保持站立，不弯腰）")
         return
     try:
         speed = float((load_config().get("behavior") or {}).get("replay_speed") or 0.5)
@@ -2351,7 +3716,10 @@ def _rc_auto_loop():
                 LOCAL.post(_sensor_base() + "/tts", json={"text": say}, timeout=8.0)
             except Exception:
                 pass
-            _rc_auto_pose(t.get("pose"))
+            if _estop_latched():
+                add_log("[auto] 急停锁定中，跳过姿势回放")
+            else:
+                _rc_auto_pose(t.get("pose"))
             RC_AUTO["count"] += 1
             RC_AUTO["last_text"] = text
             RC_AUTO["last_text_ts"] = time.time()
@@ -2440,16 +3808,17 @@ def api_reception_auto():
 
 @app.route("/api/llm/stop", methods=["POST"])
 def api_llm_stop():
-    """关掉本机 Ollama（只杀监听 11434 的那个进程，不碰别的东西）。"""
+    """关掉本机模型服务（只杀监听模型端口的那个进程，不碰别的东西）。"""
     base = _llm_base()
+    port = _llm_port()
     try:
         LOCAL.get(base + "/api/tags", timeout=1.0)
     except Exception:
-        return jsonify({"ok": True, "msg": "Ollama 本来就没在跑"})
+        return jsonify({"ok": True, "msg": "模型服务本来就没在跑"})
 
-    pids = _port_pids(11434)
+    pids = _port_pids(port)
     if not pids:
-        return jsonify({"ok": False, "msg": "找不到占用 11434 的进程"}), 404
+        return jsonify({"ok": False, "msg": f"找不到占用 {port} 的进程"}), 404
     killed = []
     for pid in pids:
         try:
@@ -2470,8 +3839,8 @@ def api_llm_stop():
         alive = False
     if alive:
         return jsonify({"ok": False, "msg": "进程已发信号但端口还在，稍后再试"}), 504
-    add_log(f"[llm] 已关闭 Ollama（PID {killed}）")
-    return jsonify({"ok": True, "msg": f"已关闭 Ollama（PID {', '.join(map(str, killed))}）"})
+    add_log(f"[llm] 已关闭本机模型服务 Ollama（PID {killed}）")
+    return jsonify({"ok": True, "msg": f"已关闭本机模型服务 Ollama（PID {', '.join(map(str, killed))}）"})
 
 
 def _port_pids(port):
@@ -2514,6 +3883,12 @@ _LOCAL_COMPAT_PATHS = frozenset({
     "/api/logs",
     "/api/llm/status",
     "/api/promise/status",
+    # 低延迟急停优化：本机急停/停止类接口永不被口令拦截
+    "/api/robot/estop",
+    "/api/robot/estop/release",
+    "/api/motion/stop",
+    "/api/nav/stop",
+    "/api/robot/plan/stop",
 })
 
 
@@ -3076,7 +4451,7 @@ def api_bridge_inbound_status():
     return jsonify({
         "ok": True,
         "service": "shiqian_console",
-        "version": "1.1.1",
+        "version": "1.1.2",
         "data": (payload or {}).get("data", {}),
         "msg": "时迁主控台在线",
     })
@@ -3094,6 +4469,11 @@ def api_bridge_inbound_control():
     if action in ("emergency_stop", "stop", "stop_all"):
         try:
             LOCAL.post(_motion_base() + "/stop", timeout=2.0)
+        except Exception:
+            pass
+        try:
+            LOCAL.post(f"http://127.0.0.1:{RECEPTION_NAV_PORT}/api/estop",
+                       json={"reason": "主控台急停"}, timeout=1.5)
         except Exception:
             pass
         api_stop()
@@ -3142,6 +4522,51 @@ def _start_extra_listener(bind_ip, port):
     return srv
 
 
+
+_LATCH_BLOCK_POST_PATHS = frozenset({
+    "/api/motion/play",
+    "/api/motion/gentle_arm",
+    "/api/motion/arm_action",
+    "/api/motion/wholebody_dance",
+    "/api/motion/airharp/start",
+    "/api/motion/airharp/target",
+    "/api/robot/bringup",
+    "/api/robot/move_step",
+    "/api/robot/plan/run",
+    "/api/music/dance",
+    "/api/reception/auto",
+})
+_LATCH_NAV_ALLOW = frozenset({"stop", "estop", "patrol/stop", "reception/abort", "state"})
+
+
+@app.before_request
+def _guard_estop_latch():
+    """急停锁定期间拦截新的运动/舞蹈/规划/导航启动指令（停止类接口一律放行）。"""
+    if request.method != "POST" or not _estop_latched():
+        return None
+    path = request.path or ""
+    if path in _LATCH_BLOCK_POST_PATHS:
+        if path == "/api/reception/auto" and not bool((request.get_json(silent=True) or {}).get("on")):
+            return None
+        add_log(f"[ESTOP] 急停锁定中，已拦截 {path}")
+        return _estop_block_response()
+    if path == "/api/robot/fsm":
+        mode = str((request.get_json(silent=True) or {}).get("mode") or "").strip().lower()
+        if mode != "stop":
+            add_log(f"[ESTOP] 急停锁定中，已拦截 {path}({mode})")
+            return _estop_block_response()
+    if path == "/api/music/play":
+        if _as_bool((request.get_json(silent=True) or {}).get("dance", False)):
+            add_log(f"[ESTOP] 急停锁定中，已拦截 {path}(dance)")
+            return _estop_block_response()
+    if path.startswith("/api/nav/"):
+        sub = path[len("/api/nav/"):].strip("/")
+        if sub not in _LATCH_NAV_ALLOW:
+            add_log(f"[ESTOP] 急停锁定中，已拦截 {path}")
+            return _estop_block_response()
+    return None
+
+
 if __name__ == "__main__":
     cfg = load_config()
     port = int((cfg.get("server") or {}).get("consoleport") or 5000)
@@ -3181,4 +4606,11 @@ if __name__ == "__main__":
         f"({pb['token_env']}={'已配置' if token_configured else '未设置'})"
     )
     add_log(f"[配置] 密钥存放位置：{secret_backend()}；config.yaml 不含任何密钥")
+    # 随主控台后台自动拉起 G1 导航接待台 (:5020) 与动作桥 (:5012)，打开即见本地动作库与宇树官方动作库
+    if os.environ.get("SHIQIAN_AUTO_NAV5020", "1") != "0":
+        threading.Thread(target=lambda: start_reception_nav(wait_ready=False),
+                         name="auto-nav5020", daemon=True).start()
+    if os.environ.get("SHIQIAN_AUTO_MOTION5012", "1") != "0":
+        threading.Thread(target=lambda: start_motion(force_detect=False),
+                         name="auto-motion5012", daemon=True).start()
     app.run(host=primary_host, port=port, debug=False, threaded=True)

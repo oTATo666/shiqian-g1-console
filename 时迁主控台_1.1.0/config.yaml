@@ -10,17 +10,18 @@ behavior:
   actioncooldownsec: 2
   callbacktimeoutsec: 5
   requestttlsec: 60
-  tts_volume: 80
+  tts_volume: 90
 g1:
   actionendpoint: /triggeraction/{actionid}
   actionstatusendpoint: /actionstatus/{requestid}
   roboturl: http://192.168.123.164
   wsurl: ws://192.168.1.100:8081
 lidar:
+  enabled: true
   ip: 192.168.123.120
 llm:
   apiurl: http://127.0.0.1:11434
-  model: qwen3:8b
+  model: shiqian-qianzhu-9b:latest
   provider: ollama
   proxy_url_env: ''
   timeout: 90
@@ -31,8 +32,14 @@ motion:
   host: 127.0.0.1
   ifaceaddr: ''
   policy_dir: ''
-  policy_root: D://DATAWORK//G1
+  policy_root: ''
   port: 5012
+  robotip: 192.168.123.161
+nav:
+  dir: ''
+  enabled: true
+  host: 127.0.0.1
+  port: 5020
   robotip: 192.168.123.161
 promise_bridge:
   allow_tailscale: true
@@ -52,20 +59,17 @@ sensor:
   ifacename: 以太网
   motorcount: 29
   port: 5011
-  # Full path to the bridge python.exe (leave empty for auto-detect),
-  # e.g. C:\Users\<you>\G1_Bridge_Env\Scripts\python.exe
-  # 需要 Python 3.10 + numpy / cyclonedds / unitree_sdk2py / opencv-python
   python: ''
   robotip: 192.168.123.161
   videourl: http://192.168.123.164:8081/stream
 server:
   consoleport: 5000
-  mock_port: 5002
+  mock_port: 8080
   redeemport: 5001
 skills:
   endpoint_env: ''
 vision:
-  autostart: false
+  autostart: true
   enabled: true
   greet: true
   greet_text: 你好呀，第一次见。我是时迁。

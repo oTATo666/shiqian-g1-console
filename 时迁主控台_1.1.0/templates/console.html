@@ -204,9 +204,44 @@
             .prm-drawer { padding:14px; }
             main.p-8 { padding:16px !important; }
         }
+        /* ---- 统一整理：分组、可折叠区块与页面吸顶操作条 ---- */
+        .prm-pill::after { content:'▾'; font-size:10px; opacity:.65; margin-left:1px; }
+        .g1-btn-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+        .g1-group-label { font-size:11.5px; color:#94a3b8; font-weight:600; margin-right:2px; }
+        .g1-details { margin-top:10px; border-top:1px dashed #e2e8f0; padding-top:10px; }
+        .g1-details > summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:6px;
+                                font-size:12.5px; font-weight:600; color:#475569; user-select:none; }
+        .g1-details > summary::-webkit-details-marker { display:none; }
+        .g1-details > summary::before { content:'▸'; color:#94a3b8; transition:transform .15s; }
+        .g1-details[open] > summary::before { transform:rotate(90deg); }
+        .g1-details > .g1-details-body { margin-top:9px; }
+        .sec-head-sticky { position:sticky; top:-8px; z-index:12; background:rgba(248,250,252,.94);
+                           backdrop-filter:blur(8px); padding:8px 2px 10px; margin:-8px -2px 0; }
+        .g1-sub-tight { font-size:11.5px; color:#94a3b8; line-height:1.6; }
+        /* ---- 音乐音量条（首页展演卡片 + 歌曲点唱卡片同步） ---- */
+        .music-vol-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px;
+                         padding:8px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; }
+        .music-vol-label { font-size:12px; font-weight:600; color:#475569; white-space:nowrap; }
+        .music-vol-range { flex:1 1 160px; min-width:120px; max-width:260px; accent-color:#4f46e5; cursor:pointer; }
+        .music-vol-val { font-size:12.5px; font-weight:700; color:#0f172a; min-width:42px; text-align:right;
+                         font-variant-numeric:tabular-nums; }
+        .music-vol-btn { font-size:11.5px; font-weight:600; color:#475569; background:#fff; border:1px solid #e2e8f0;
+                         border-radius:8px; padding:3px 8px; cursor:pointer; transition:.15s; white-space:nowrap; }
+        .music-vol-btn:hover { border-color:#a5b4fc; background:#eef2ff; color:#4338ca; }
+        .music-vol-hint { font-size:11.5px; color:#64748b; margin-left:auto; white-space:nowrap; }
     </style>
 </head>
 <body class="theme-sakura-sage bg-slate-50 text-slate-800 font-sans antialiased selection:bg-indigo-500 selection:text-white">
+
+    <!-- 低延迟急停优化：悬浮急停按钮（z-index 高于开机动画 9999，开机画面期间也能点） -->
+    <button type="button" id="floating-estop-btn" onclick="triggerGlobalRobotEstop()" title="全局急停｜快捷键 Esc / 空格">■ 急停 <kbd class="estop-kbd">Esc</kbd></button>
+    <!-- 急停结果提示条 -->
+    <div id="estop-result-banner" class="estop-result" style="display:none" role="status"></div>
+    <!-- 急停锁定提示条 -->
+    <div id="estop-latch-bar" class="estop-latch-bar" style="display:none" role="alert">
+        <span>⚠️ 已急停锁定 — 已拦截新运动指令</span>
+        <button type="button" onclick="releaseConsoleEstop()">解除急停</button>
+    </div>
 
     <!-- 虚拟形象开机画面遮罩 -->
     <div id="boot-splash" class="boot-hidden" aria-hidden="true">
@@ -243,8 +278,8 @@
                     <button onclick="switchTab('overview')" id="nav-overview" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors bg-indigo-50 text-indigo-600">
                         <span>系统概览</span>
                     </button>
-                    <button onclick="switchTab('processes')" id="nav-processes" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
-                        <span>进程与日志</span>
+                    <button onclick="switchTab('planner')" id="nav-planner" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
+                        <span>运控与规划</span>
                     </button>
                     <button onclick="switchTab('control')" id="nav-control" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
                         <span>接待工作台</span>
@@ -253,10 +288,16 @@
                         <span>机器人传感</span>
                     </button>
                     <button onclick="switchTab('motion')" id="nav-motion" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
-                        <span>动作与剪影</span>
+                        <span>动作控制</span>
+                    </button>
+                    <button onclick="switchTab('airharp')" id="nav-airharp" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
+                        <span>✨ 隔空空气琴</span>
                     </button>
                     <button onclick="switchTab('redeem')" id="nav-redeem" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
                         <span>核销中心</span>
+                    </button>
+                    <button onclick="switchTab('processes')" id="nav-processes" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
+                        <span>进程与日志</span>
                     </button>
                     <button onclick="switchTab('demo')" id="nav-demo" class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100/60 transition-colors">
                         <span>离线演示</span>
@@ -273,7 +314,7 @@
                         <span id="global-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-300 animate-pulse"></span>
                         <span id="global-status-text" class="text-xs font-medium text-slate-600">系统检查中...</span>
                     </div>
-                    <button onclick="checkHealth()" class="text-xs text-slate-400 hover:text-slate-600">刷新</button>
+                    <button onclick="checkHealth()" class="text-xs text-slate-400 hover:text-slate-600" title="重新检测系统与依赖状态">刷新状态</button>
                 </div>
             </div>
         </aside>
@@ -284,38 +325,69 @@
                 <div class="prm-bar-group">
                     <select id="prm-mobile-tab" class="prm-mobile-nav" onchange="switchTab(this.value)" aria-label="切换页面">
                         <option value="overview">系统概览</option>
-                        <option value="processes">进程与日志</option>
+                        <option value="planner">运控与规划</option>
                         <option value="control">接待工作台</option>
                         <option value="sensors">机器人传感</option>
-                        <option value="motion">动作与剪影</option>
+                        <option value="motion">动作控制</option>
+                        <option value="airharp">隔空空气琴</option>
                         <option value="redeem">核销中心</option>
+                        <option value="processes">进程与日志</option>
                         <option value="demo">离线演示</option>
                         <option value="settings">系统设置</option>
                     </select>
                     <span class="prm-node-tag" id="prm-local-node-tag" title="当前时迁主控台监听状态">
-                        <span>🖥️ 时迁工作台</span>
+                        <span>时迁工作台</span>
                         <b id="prm-bind-label" style="color:#334155">127.0.0.1:5000</b>
                     </span>
                     <button type="button" id="prm-ts-chip" class="prm-ts-chip" onclick="copyTailscaleConsoleUrl()" title="点击复制本机 Tailscale 跨设备访问地址">
-                        <span>🔗 Tailscale:</span>
+                        <span>Tailscale</span>
                         <span id="prm-ts-ip-text">—</span>
                     </button>
                 </div>
 
                 <div class="prm-bar-group">
-                    <button type="button" id="promise-status-pill" class="prm-pill offline" onclick="togglePromiseDrawer()" title="点击展开/收起 Promise 快捷远程控制面板">
+                    <button type="button" id="global-estop-btn" class="prm-btn danger" onclick="triggerGlobalRobotEstop()" title="立即全局急停（停导航+停规划+停舞+停动作，仅 StopMove，绝不卸力 Damp）｜快捷键 Esc（任意位置）或 空格">
+                        <span>全局急停</span><kbd class="estop-kbd">Esc</kbd>
+                    </button>
+                    <button type="button" id="promise-status-pill" class="prm-pill offline" onclick="togglePromiseDrawer()" title="点击展开/收起 Promise 远程操控面板">
                         <span id="promise-status-dot" class="prm-dot offline"></span>
-                        <span id="promise-status-label">Promise 主控台 · 检测中</span>
+                        <span id="promise-status-label">Promise 状态 · 检测中</span>
                     </button>
-                    <a id="promise-direct-link" href="http://127.0.0.1:7100/dev" target="_blank" rel="noopener" class="prm-btn primary" title="一键直达 Promise 主控台 (:7100)">
-                        <span>↗ Promise 主控台</span>
-                    </a>
-                    <a id="promise-mobile-link" href="http://127.0.0.1:7100/mobile" target="_blank" rel="noopener" class="prm-btn" title="打开 Promise 跨端手机控制台 (/mobile)">
-                        <span>📱 手机端</span>
-                    </a>
-                    <button type="button" id="promise-drawer-btn" class="prm-btn" onclick="togglePromiseDrawer()">
-                        <span>⚡ 远程操控 ▾</span>
+                    <button type="button" id="nav-reception-link" class="prm-btn" onclick="openReceptionNav5020()" title="自动启动并打开 G1 接待与自主导航控制台 (:5020)">
+                        <span id="nav5020-dot" class="prm-dot offline"></span>
+                        <span id="nav5020-label">导航接待 (:5020)</span>
                     </button>
+                    <script>
+                    async function pollNav5020Status(){
+                        try{
+                            const r = await fetch('/api/reception_nav/status');
+                            const d = await r.json();
+                            const dot = document.getElementById('nav5020-dot');
+                            if(dot) dot.className = 'prm-dot ' + (d.running ? 'online' : 'offline');
+                        }catch(e){}
+                    }
+                    async function openReceptionNav5020(){
+                        const lbl = document.getElementById('nav5020-label');
+                        const orig = lbl ? lbl.textContent : '';
+                        if(lbl) lbl.textContent = '正在启动 5020…';
+                        try{
+                            const r = await fetch('/api/reception_nav/start', {method:'POST'});
+                            const d = await r.json();
+                            if(d.ok){
+                                pollNav5020Status();
+                                window.open(d.url || 'http://127.0.0.1:5020/', '_blank', 'noopener');
+                            }else{
+                                alert('启动 5020 导航台失败：' + (d.msg || '未知错误'));
+                            }
+                        }catch(e){
+                            alert('无法请求启动 5020：' + e);
+                        }finally{
+                            if(lbl) lbl.textContent = orig || '导航接待 (:5020)';
+                        }
+                    }
+                    setTimeout(pollNav5020Status, 1200);
+                    setInterval(pollNav5020Status, 6000);
+                    </script>
                 </div>
             </header>
 
@@ -325,7 +397,7 @@
                     <!-- 左栏：节点切换 & X-Shiqian-Token 会话口令 -->
                     <div class="prm-panel-box">
                         <div class="prm-panel-title">
-                            <span>🌐 跨设备链路与安全鉴权</span>
+                            <span>跨设备链路与安全鉴权</span>
                             <span id="prm-auth-badge" class="g1-badge">本机免密 / 远程受控</span>
                         </div>
                         <div id="prm-telemetry-line" class="prm-meta-line">
@@ -345,13 +417,18 @@
                             <button type="button" class="prm-btn" onclick="saveSessionBridgeToken()">应用口令</button>
                             <button type="button" class="prm-btn" onclick="clearSessionBridgeToken()">清除</button>
                         </div>
+                        <div class="prm-row" style="margin-top:10px;padding-top:10px;border-top:1px dashed #e2e8f0">
+                            <span style="font-size:12px;color:#64748b">快捷入口：</span>
+                            <a id="promise-direct-link" href="http://127.0.0.1:7100/dev" target="_blank" rel="noopener" class="prm-btn primary" title="打开 Promise 主控台 (:7100)">打开 Promise 主控台</a>
+                            <a id="promise-mobile-link" href="http://127.0.0.1:7100/mobile" target="_blank" rel="noopener" class="prm-btn" title="打开 Promise 跨端手机控制台 (/mobile)">打开手机端</a>
+                        </div>
                     </div>
 
                     <!-- 右栏：向 Promise 发送任务指令、状态巡检与紧急停止 -->
                     <div class="prm-panel-box">
                         <div class="prm-panel-title">
-                            <span>🎮 Promise 远程操控台</span>
-                            <button type="button" class="prm-chip-btn" onclick="checkPromiseNow()">🔄 立即状态检查</button>
+                            <span>Promise 远程操控台</span>
+                            <button type="button" class="prm-chip-btn" onclick="checkPromiseNow()">立即状态检查</button>
                         </div>
                         <div class="prm-row" style="margin-top:2px">
                             <span style="font-size:12px;color:#64748b">快捷指令：</span>
@@ -371,8 +448,8 @@
                         <div class="prm-row" style="justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px dashed #e2e8f0">
                             <span id="prm-last-result" class="prm-meta-line" style="font-size:11.5px">就绪：支持跨电脑 / 手机 Tailscale 双向操控</span>
                             <div style="display:flex;gap:8px;flex-wrap:wrap">
-                                <button type="button" class="prm-btn warn" onclick="triggerPromiseEmergencyStop(false)">🛑 Promise 急停</button>
-                                <button type="button" class="prm-btn danger" onclick="triggerPromiseEmergencyStop(true)">🚨 双端联动急停</button>
+                                <button type="button" class="prm-btn warn" onclick="triggerPromiseEmergencyStop(false)" title="仅冻结 Promise 主控台，不影响本机">仅停 Promise 端</button>
+                                <button type="button" class="prm-btn danger" onclick="triggerPromiseEmergencyStop(true)" title="同时冻结 Promise 主控台并停止本机全部机器人桥接模块">双端同时急停</button>
                             </div>
                         </div>
                     </div>
@@ -388,7 +465,7 @@
                             <h1 class="text-2xl font-bold tracking-tight text-slate-900">系统概览</h1>
                             <p class="text-sm text-slate-500 mt-1">实时监控系统核心模块运行状态与今日核销数据</p>
                         </div>
-                        <button onclick="toggleSystem()" id="btn-quick-start" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm shadow-sm shadow-indigo-200 transition-all">一键启动系统</button>
+                        <button onclick="toggleSystem()" id="btn-quick-start" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm shadow-sm shadow-indigo-200 transition-all">一键启动全部服务</button>
                     </div>
 
                     <div id="health-banner" class="hidden bg-amber-50 border border-amber-200/80 rounded-2xl p-4 flex items-center justify-between text-amber-800">
@@ -407,11 +484,77 @@
                                     <span id="mascot-name" class="text-base font-bold text-slate-900">时迁 · 虚拟看板</span>
                                     <span id="mascot-mood-pill" class="g1-badge" style="background:#ECF3EE;color:#254030">待命中</span>
                                 </div>
-                                <button type="button" onclick="replayBootSplash()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:bg-slate-50 text-slate-700">▶ 重播开机画面</button>
                             </div>
-                            <div id="mascot-bubble" class="mascot-bubble">「你好呀，我是时迁！点击右上角一键启动系统，或进入机器人传感页看看状态吧。」</div>
+                            <div id="mascot-bubble" class="mascot-bubble">「你好呀，我是时迁！点击右上角「一键启动全部服务」，或进入机器人传感页查看实机状态。」</div>
                         </div>
                     </div>
+
+                    <!-- 现场展演 · 纯双臂稳姿配乐手势（2026-12-28 置顶快捷台） -->
+                    <div class="g1-card">
+                        <div class="g1-card-head">
+                            <div>
+                                <div class="g1-card-title">现场展演 · 纯双臂稳姿配乐手势</div>
+                                <div class="g1-sub">不动腿、高刚度直立锁腰（kp=220）、侧平面大外展防前倾 · 4 套编舞轮播配《阳光总在风雨后》</div>
+                            </div>
+                            <span id="showcase-status-badge" class="g1-badge">就绪</span>
+                        </div>
+                        <div class="g1-btn-row" style="margin-bottom:10px">
+                            <span class="g1-group-label">一键展演</span>
+                            <button type="button" class="g1-btn primary" onclick="showcasePlayMusicAndGestures()">🎵 一键配乐展演（《阳光总在风雨后》· 4套手势轮播）</button>
+                            <button type="button" class="g1-btn ghost" onclick="musicLibDance()">🙌 只做4套循环手势（无音乐）</button>
+                            <button type="button" class="g1-btn danger" onclick="musicLibStop()">■ 停止音乐与手势</button>
+                            <button type="button" class="g1-btn ghost" onclick="switchTab('airharp')">✨ 进入隔空空气琴（全息激光结界）</button>
+                        </div>
+                        <div class="g1-btn-row">
+                            <span class="g1-group-label">单套直点</span>
+                            <button type="button" class="g1-btn ghost" onclick="showcaseSingleGesture('sway_groove', '阳光展翅·双挥手比心')">🙌 阳光展翅·双挥手比心 (10.5s)</button>
+                            <button type="button" class="g1-btn ghost" onclick="showcaseSingleGesture('spin_welcome', '交响指挥·左右画波浪')">💃 交响指挥·左右画波浪 (11.7s)</button>
+                            <button type="button" class="g1-btn ghost" onclick="showcaseSingleGesture('tango_step', '节奏拍手·加油欢呼')">🎵 节奏拍手·加油欢呼 (11.2s)</button>
+                            <button type="button" class="g1-btn ghost" onclick="showcaseSingleGesture('waist_drum_full', '温暖拥抱·飞吻致谢')">✨ 温暖拥抱·飞吻致谢 (12.3s)</button>
+                        </div>
+                        <div class="music-vol-bar">
+                            <span class="music-vol-label">🔊 音乐音量</span>
+                            <button type="button" class="music-vol-btn" onclick="musicVolStep(-10)" title="降低 10%">-</button>
+                            <input type="range" class="music-vol-range" min="0" max="100" step="1" value="80" oninput="musicVolOnInput(this.value)" onchange="musicVolCommit(this.value)" aria-label="音乐音量">
+                            <button type="button" class="music-vol-btn" onclick="musicVolStep(10)" title="提高 10%">+</button>
+                            <span class="music-vol-val">80%</span>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(0)">静音</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(40)">40%</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(70)">70%</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(100)">100%</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolLoad(true)" title="读取机器人当前硬件音量">读取</button>
+                            <span class="music-vol-hint">就绪</span>
+                        </div>
+                    </div>
+                    <script>
+                        function showcasePlayMusicAndGestures() {
+                            if (typeof musicLibPlay === 'function') {
+                                musicLibPlay('阳光总在风雨后.wav', '阳光总在风雨后', true);
+                            }
+                        }
+                        async function showcaseSingleGesture(did, label) {
+                            const txt = '启动 ' + label + '…';
+                            if (typeof musicLibSetBadge === 'function') musicLibSetBadge(txt);
+                            const el = document.getElementById('wholebody-dance-status');
+                            if (el) el.textContent = txt;
+                            try {
+                                const r = await fetch('/api/motion/wholebody_dance', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ dance_id: did, dry: false, speed_scale: 1.0 })
+                                });
+                                const d = await r.json();
+                                const msg = d.ok ? ('✓ ' + (d.msg || label)) : ('⚠ ' + (d.msg || '启动失败'));
+                                if (typeof musicLibSetBadge === 'function') musicLibSetBadge(msg);
+                                if (el) el.textContent = msg;
+                                if (d.ok && typeof musicLibPollStart === 'function') musicLibPollStart();
+                            } catch (e) {
+                                const msg = '✗ 动作桥未连接';
+                                if (typeof musicLibSetBadge === 'function') musicLibSetBadge(msg);
+                                if (el) el.textContent = msg;
+                            }
+                        }
+                    </script>
 
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm">
@@ -474,6 +617,350 @@
                                     <span id="mod-vision-dot" class="w-2.5 h-2.5 rounded-full bg-slate-300"></span>
                                     <span id="mod-vision-txt" class="text-sm font-medium text-slate-700">未运行</span>
                                 </div>
+                            </div>
+                            <div class="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                                <span class="text-xs text-slate-500 font-medium">动作与规划桥 (:5012)</span>
+                                <div class="flex items-center space-x-2 mt-3">
+                                    <span id="mod-motion-dot" class="w-2.5 h-2.5 rounded-full bg-slate-300"></span>
+                                    <span id="mod-motion-txt" class="text-sm font-medium text-slate-700">未运行</span>
+                                </div>
+                            </div>
+                            <div class="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                                <span class="text-xs text-slate-500 font-medium">避障导航台 (:5020)</span>
+                                <div class="flex items-center space-x-2 mt-3">
+                                    <span id="mod-nav5020-dot" class="w-2.5 h-2.5 rounded-full bg-slate-300"></span>
+                                    <span id="mod-nav5020-txt" class="text-sm font-medium text-slate-700">未运行</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 视图 1.5：全流程运控与户外轻步规划 -->
+                <section id="tab-planner" class="hidden space-y-6">
+                    <div class="flex items-center justify-between flex-wrap gap-3">
+                        <div>
+                            <h1 class="text-2xl font-bold tracking-tight text-slate-900">运控与规划</h1>
+                            <p class="text-sm text-slate-500 mt-1">起立与模式切换、轻步点动与组合编排、激光雷达避障导航（急停在页面右上角，服务重启在「进程与日志」）</p>
+                        </div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <button type="button" class="g1-btn ghost" onclick="refreshRobotPlanner(true)">刷新实机状态</button>
+                        </div>
+                    </div>
+
+                    <!-- 区块 1：实时机身诊断 & 从头到尾启停/模式总控 -->
+                    <div class="g1-card">
+                        <div class="g1-card-head">
+                            <div>
+                                <div class="g1-card-title">1. 机身状态与起立 / 模式控制</div>
+                                <div class="g1-sub" id="pl-diag-msg">正在探测机器人状态…</div>
+                            </div>
+                            <span id="pl-fsm-pill" class="g1-pill"><i class="g1-dot"></i><span>FSM —</span></span>
+                        </div>
+
+                        <div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4 text-xs">
+                            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                                <div class="text-slate-400">当前 FSM</div>
+                                <div id="pl-m-fsm" class="text-sm font-bold text-slate-800 mt-1">—</div>
+                            </div>
+                            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                                <div class="text-slate-400">膝力矩 (承重)</div>
+                                <div id="pl-m-knee" class="text-sm font-bold text-slate-800 mt-1">—</div>
+                            </div>
+                            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                                <div class="text-slate-400">机身倾角</div>
+                                <div id="pl-m-tilt" class="text-sm font-bold text-slate-800 mt-1">—</div>
+                            </div>
+                            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                                <div class="text-slate-400">电池电量</div>
+                                <div id="pl-m-soc" class="text-sm font-bold text-slate-800 mt-1">—</div>
+                            </div>
+                            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                                <div class="text-slate-400">arm_sdk / 抬脚</div>
+                                <div id="pl-m-arm" class="text-sm font-bold text-slate-800 mt-1">—</div>
+                            </div>
+                            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                                <div class="text-slate-400">导航5020 / 急停</div>
+                                <div id="pl-m-nav" class="text-sm font-bold text-slate-800 mt-1">—</div>
+                            </div>
+                        </div>
+
+                        <div class="g1-btn-row" style="margin-bottom:8px">
+                            <span class="g1-group-label">冷起立（含轻步态）</span>
+                            <button type="button" class="g1-btn primary" onclick="plBringup('run')">起立并进入奔跑模式 (801)</button>
+                            <button type="button" class="g1-btn ghost" onclick="plBringup('walk')">起立并进入站立平衡 (200)</button>
+                        </div>
+                        <div class="g1-btn-row" style="margin-bottom:8px">
+                            <span class="g1-group-label">模式与步态</span>
+                            <button type="button" class="g1-btn ghost" onclick="plSwitchFsm('run')" title="仅切换 FSM 到 801，不执行起立">仅切换到奔跑模式 (801)</button>
+                            <button type="button" class="g1-btn ghost" onclick="plSwitchFsm('walk')" title="仅切换 FSM 到 200，不执行起立">仅切换到站立平衡 (200)</button>
+                            <button type="button" class="g1-btn ghost" onclick="plApplyGentleGait()">同步官方标准步态（速档1 + 抬脚0.06m）</button>
+                            <button type="button" class="g1-btn ghost" onclick="plReleaseArmSdk()">释放 arm_sdk</button>
+                        </div>
+                        <div class="g1-btn-row">
+                            <span class="g1-group-label">停止</span>
+                            <button type="button" class="g1-btn danger" onclick="plSwitchFsm('stop')">安全停步 (StopMove + 静站不踏步)</button>
+                        </div>
+                        <div class="g1-sub" id="pl-ctrl-feedback" style="margin-top:10px">
+                            保护规则：① 动作与行走已强制互锁（测动作自动锁停巡逻/底盘，动作执行中拦截走路指令，杜绝动作中突然走路摔倒）；② 站立承重态绝不发 Damp；③ 默认同步宇树官方标准步态（速档 1 + 抬脚 0.06m），停步即切 BalanceMode=0 双脚稳站无踏步。
+                        </div>
+                    </div>
+
+                    <div class="g1-grid g1-grid-2">
+                        <!-- 区块 2：官方标准稳步单步点动 -->
+                        <div class="g1-card">
+                            <div class="g1-card-head">
+                                <div>
+                                    <div class="g1-card-title">2. 官方标准稳步单步点动</div>
+                                    <div class="g1-sub">官方标准 1.2× 缓步稳行 + 清晰转向，无原地踏步；默认线速 0.34 m/s、转向 0.55 rad/s，遇障 0.50 m 自停</div>
+                                </div>
+                                <label class="rc-auto" style="font-size:12px">
+                                    <input type="checkbox" id="pl-step-dry">
+                                    <span>干跑校验</span>
+                                </label>
+                            </div>
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3 text-xs">
+                                <label class="block">
+                                    <span class="text-slate-500">步距 (m)</span>
+                                    <input id="pl-step-dist" type="number" step="0.1" min="0.2" max="2.5" value="0.6" class="rc-input mt-1">
+                                </label>
+                                <label class="block">
+                                    <span class="text-slate-500">转角 (°)</span>
+                                    <input id="pl-step-deg" type="number" step="5" min="15" max="180" value="45" class="rc-input mt-1">
+                                </label>
+                                <label class="block">
+                                    <span class="text-slate-500">官方线速 (m/s)</span>
+                                    <input id="pl-step-v" type="number" step="0.02" min="0.18" max="0.46" value="0.34" class="rc-input mt-1">
+                                </label>
+                                <label class="block">
+                                    <span class="text-slate-500">转向角速 (rad/s)</span>
+                                    <input id="pl-step-w" type="number" step="0.05" min="0.26" max="0.78" value="0.55" class="rc-input mt-1">
+                                </label>
+                            </div>
+                            <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
+                                <div class="inline-flex rounded-xl p-0.5" style="background:#f1f5f9;border:1px solid #e2e8f0">
+                                    <button type="button" id="pl-mode-btn" class="px-3 py-1 rounded-lg text-xs font-semibold transition-all" style="background:#fff;color:#0f172a;box-shadow:0 1px 2px rgba(15,23,42,.08)" onclick="plSetControlMode('btn')">🔘 按钮点动</button>
+                                    <button type="button" id="pl-mode-km" class="px-3 py-1 rounded-lg text-xs font-semibold transition-all" style="color:#64748b" onclick="plSetControlMode('km')">⌨️ 键鼠操控</button>
+                                </div>
+                                <label id="pl-km-hold-wrap" class="hidden rc-auto" style="font-size:12px" title="开启：按住移动、松手即停；关闭：按一次走一个步距">
+                                    <input type="checkbox" id="pl-km-hold" checked>
+                                    <span>按住走·松手停</span>
+                                </label>
+                            </div>
+                            <div id="pl-btn-pad" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:340px">
+                                <button type="button" class="g1-btn ghost" onclick="plMoveStep('turn_left')">↺ 左转</button>
+                                <button type="button" class="g1-btn primary" onclick="plMoveStep('forward')">↑ 前进</button>
+                                <button type="button" class="g1-btn ghost" onclick="plMoveStep('turn_right')">↻ 右转</button>
+                                <button type="button" class="g1-btn ghost" onclick="plMoveStep('left')">← 左移</button>
+                                <button type="button" class="g1-btn danger" onclick="plPlanStop()">停止当前步</button>
+                                <button type="button" class="g1-btn ghost" onclick="plMoveStep('right')">→ 右移</button>
+                                <button type="button" class="g1-btn ghost" onclick="plMoveStep('backward')" style="grid-column:2">↓ 后退</button>
+                            </div>
+                            <div id="pl-km-pad" class="hidden space-y-3">
+                                <div class="text-[11.5px] font-medium px-3 py-1.5 rounded-lg" style="background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe">
+                                    ⌨️ 键鼠激活中 · 松键 / 松鼠标即停（仅 StopMove）· <b>Space</b> 停步 · <b>Esc</b> 全局急停 · 切页或输入文字自动暂停
+                                </div>
+                                <div class="flex flex-wrap items-center gap-5">
+                                    <div style="display:grid;grid-template-columns:repeat(3,64px);gap:6px">
+                                        <button type="button" class="pl-keycap" data-km-dir="left" title="Q 横向左移"><b>Q</b><span>← 左移</span></button>
+                                        <button type="button" class="pl-keycap" data-km-dir="forward" title="W / ↑ 前进"><b>W / ↑</b><span>前进</span></button>
+                                        <button type="button" class="pl-keycap" data-km-dir="right" title="E 横向右移"><b>E</b><span>→ 右移</span></button>
+                                        <button type="button" class="pl-keycap" data-km-dir="turn_left" title="A / ← 左转"><b>A / ←</b><span>↺ 左转</span></button>
+                                        <button type="button" class="pl-keycap" data-km-dir="backward" title="S / ↓ 后退"><b>S / ↓</b><span>后退</span></button>
+                                        <button type="button" class="pl-keycap" data-km-dir="turn_right" title="D / → 右转"><b>D / →</b><span>↻ 右转</span></button>
+                                        <button type="button" class="pl-keycap danger" data-km-stop="1" style="grid-column:1 / span 3;height:36px" title="空格立即停步"><b>Space</b><span>■ 立即停步</span></button>
+                                    </div>
+                                    <div class="flex flex-col items-center gap-1.5">
+                                        <div id="pl-mouse-pad" title="按住拖拽：上下前进/后退，左右左转/右转，滚轮调速，松手即停" style="position:relative;width:168px;height:168px;border-radius:999px;background:radial-gradient(circle at center,#1e293b 0%,#0f172a 72%,#020617 100%);border:2px solid #334155;box-shadow:inset 0 0 24px rgba(56,189,248,.16);cursor:grab;touch-action:none;user-select:none">
+                                            <div style="position:absolute;left:50%;top:10%;bottom:10%;width:1px;background:rgba(148,163,184,.28);transform:translateX(-0.5px);pointer-events:none"></div>
+                                            <div style="position:absolute;top:50%;left:10%;right:10%;height:1px;background:rgba(148,163,184,.28);transform:translateY(-0.5px);pointer-events:none"></div>
+                                            <span style="position:absolute;top:6px;left:50%;transform:translateX(-50%);font-size:10px;color:#94a3b8;pointer-events:none">前</span>
+                                            <span style="position:absolute;bottom:6px;left:50%;transform:translateX(-50%);font-size:10px;color:#94a3b8;pointer-events:none">后</span>
+                                            <span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:10px;color:#94a3b8;pointer-events:none">左转</span>
+                                            <span style="position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:10px;color:#94a3b8;pointer-events:none">右转</span>
+                                            <div id="pl-mouse-knob" style="position:absolute;left:50%;top:50%;width:42px;height:42px;border-radius:999px;background:radial-gradient(circle at 35% 35%,#38bdf8,#4f46e5);border:2px solid #e0f2fe;box-shadow:0 0 18px rgba(56,189,248,.55);transform:translate(-50%,-50%);pointer-events:none;transition:transform .08s ease-out"></div>
+                                        </div>
+                                        <span id="pl-mouse-readout" class="text-[11px] text-slate-500">按住拖拽操控 · 滚轮调速</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <style>
+                                .pl-keycap { display:flex; flex-direction:column; align-items:center; justify-content:center; height:52px; border-radius:10px; border:1px solid #cbd5e1; background:#fff; color:#334155; font-size:11px; cursor:pointer; user-select:none; transition:.1s; box-shadow:0 2px 0 #cbd5e1; }
+                                .pl-keycap b { font-size:12px; color:#0f172a; line-height:1.1; }
+                                .pl-keycap span { font-size:10px; color:#64748b; }
+                                .pl-keycap.active, .pl-keycap:active { background:#4f46e5; border-color:#4338ca; color:#fff; transform:translateY(2px); box-shadow:0 0 12px rgba(79,70,229,.45); }
+                                .pl-keycap.active b, .pl-keycap.active span, .pl-keycap:active b, .pl-keycap:active span { color:#fff; }
+                                .pl-keycap.danger { background:#fef2f2; border-color:#fecaca; box-shadow:0 2px 0 #fecaca; flex-direction:row; gap:8px; }
+                                .pl-keycap.danger b, .pl-keycap.danger span { color:#b91c1c; }
+                                .pl-keycap.danger.active, .pl-keycap.danger:active { background:#dc2626; border-color:#b91c1c; }
+                                .pl-keycap.danger.active b, .pl-keycap.danger.active span { color:#fff; }
+                            </style>
+                            <div class="g1-sub" id="pl-step-feedback" style="margin-top:10px">就绪</div>
+                        </div>
+
+                        <!-- 区块 3：从头到尾运动+动作组合规划器 -->
+                        <div class="g1-card">
+                            <div class="g1-card-head">
+                                <div>
+                                    <div class="g1-card-title">3. 运动 + 动作组合编排</div>
+                                    <div class="g1-sub">可编排轻走、转向、停稳、动作与语音；建议先「干跑校验」再「真机执行」</div>
+                                </div>
+                                <span id="pl-plan-pill" class="g1-badge">空闲</span>
+                            </div>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                                <select id="pl-preset-sel" class="g1-select" style="flex:1;min-width:180px">
+                                    <option value="outdoor_light_check">预设1：官方稳步首测（前1.0m→挥手→退回）</option>
+                                    <option value="outdoor_turn_welcome">预设2：干脆转向迎宾（左45°→欢迎→回正→比心）</option>
+                                    <option value="outdoor_mini_patrol_show">预设3：稳步巡游表演（前1.2m→停稳摇摆舞→致谢）</option>
+                                    <option value="corridor_roundtrip_loop">预设4：走廊 2.5m 往返循环（直行2.5m→掉头180°→返回2.5m→回正）</option>
+                                    <option value="demo_walk_and_introduce">预设5：展演闭环·走一圈+挥手自我介绍（~45秒）</option>
+                                </select>
+                                <button type="button" class="g1-btn ghost" onclick="plLoadPreset()">载入预设</button>
+                                <button type="button" class="g1-btn ghost" onclick="plClearSteps()">清空</button>
+                            </div>
+                            <div class="g1-btn-row" style="margin-bottom:8px">
+                                <span class="g1-group-label">添加步骤</span>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('forward')">+ 稳步走 0.8m</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('turn_left')">+ 左转 45°</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('turn_right')">+ 右转 45°</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('wait')">+ 停稳 1.5s</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('wave')">+ 挥手 #25</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('heart')">+ 比心 #20</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('dance')">+ 阳光展翅手势</button>
+                                <button type="button" class="g1-btn ghost" onclick="plAddQuickStep('tts')">+ 语音欢迎</button>
+                            </div>
+                            <div id="pl-steps-list" class="motion-list" style="max-height:170px;margin-bottom:10px"></div>
+                            <div class="g1-btn-row">
+                                <button type="button" class="g1-btn ghost" onclick="plRunPlan(true)">干跑校验</button>
+                                <button type="button" class="g1-btn primary" onclick="plRunPlan(false)">真机执行</button>
+                                <button type="button" class="g1-btn danger" onclick="plPlanStop()">停止规划</button>
+                            </div>
+                            <div class="g1-sub" id="pl-plan-msg" style="margin-top:8px">就绪</div>
+                        </div>
+                    </div>
+
+                    <!-- 区块 4：实时视觉画面划线引导 & 激光雷达辅助（主控台一站式直控） -->
+                    <div class="g1-card">
+                        <div class="g1-card-head" style="flex-wrap:wrap;gap:8px">
+                            <div>
+                                <div class="g1-card-title">4. 实时视觉画面划线引导 &amp; 自主避障巡逻（主控台直控）</div>
+                                <div class="g1-sub">直接在机器人第一视角视觉画面上用鼠标画线 → 自动地面投影转 3D/2D 航点，由机器人自主避障与原厂神经网络步态沿线寻路行走 · 动作与行走强制互锁防摔</div>
+                            </div>
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                                <button type="button" id="pl-voice-btn" class="g1-btn ghost" onclick="plToggleVoice()" title="全局语音总开关（默认完全静音）">🔇 语音：已静音（默认）</button>
+                                <span id="pl-nav-badge" class="g1-badge">检测中</span>
+                            </div>
+                        </div>
+
+                        <div class="g1-grid g1-grid-2" style="align-items:start">
+                            <!-- 左：主交互画布（默认实时视觉画面划线，支持一键切换雷达黑白图） + 下方同步雷达俯视校验 -->
+                            <div>
+                                <div class="g1-btn-row" style="margin-bottom:8px">
+                                    <button type="button" id="pl-view-vision" class="g1-btn primary" onclick="plSetCanvasView('vision')">📷 视觉画面划线</button>
+                                    <button type="button" id="pl-view-lidar" class="g1-btn ghost" onclick="plSetCanvasView('lidar')">📡 雷达俯视划线</button>
+                                    <button type="button" id="pl-tool-free" class="g1-btn primary" onclick="plSetDrawTool('free')">✏ 自由画线</button>
+                                    <button type="button" id="pl-tool-poly" class="g1-btn ghost" onclick="plSetDrawTool('poly')">📍 逐点连线</button>
+                                    <button type="button" id="pl-tool-ko" class="g1-btn ghost" onclick="plSetDrawTool('keepout')">🚫 划禁行区</button>
+                                    <button type="button" id="pl-marker-btn" class="g1-btn ghost" onclick="plToggleMarkers()" title="切换精准小点标注或纯黑白无框模式">🎯 精准点标</button>
+                                    <button type="button" class="g1-btn ghost" onclick="plClearDraft()">清草稿</button>
+                                </div>
+                                <div class="g1-btn-row" style="margin-bottom:8px">
+                                    <button type="button" class="g1-btn primary" onclick="plSaveDraftRoute()">💾 存为路线</button>
+                                    <button type="button" class="g1-btn ghost" onclick="plWalkDraft(true)">▶ 干跑预演</button>
+                                    <button type="button" class="g1-btn danger" onclick="plWalkDraft(false)" title="交由 5020 自主规划与动态避障沿着视觉画线寻路行走">★ 沿视觉线自主寻路真走</button>
+                                    <button type="button" class="g1-btn primary" onclick="plWalkVisualDirect(false)" title="由 5012 官方步态+IMU航向闭环+雷达0.45m停障直接沿视觉画线稳步走">▶ 沿视觉线稳步直走(5012)</button>
+                                </div>
+                                <!-- 视觉划线主画布（16:9 实时摄像头） -->
+                                <div id="pl-vision-wrap" style="position:relative;width:100%;aspect-ratio:16/9;background:#0f172a;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;user-select:none">
+                                    <canvas id="pl-vision-canvas" width="640" height="360" style="width:100%;height:100%;display:block;cursor:crosshair"></canvas>
+                                    <div id="pl-vision-tip" style="position:absolute;left:8px;bottom:8px;background:rgba(15,23,42,.82);color:#f8fafc;font-size:11px;padding:4px 8px;border-radius:6px;pointer-events:none">
+                                        📷 直接在地面画面上按住左键画线 · 虚线为 1m/2m/3m 地面距离标尺 · 绿色为机器人自主寻路轨迹
+                                    </div>
+                                </div>
+                                <!-- 激光雷达黑白图画布（视觉模式下自动作为紧凑同步校验小窗，切雷达模式时展开大图） -->
+                                <div id="pl-lidar-wrap" style="position:relative;width:100%;aspect-ratio:16/9;max-height:220px;margin-top:8px;background:#c8ccd2;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;user-select:none">
+                                    <canvas id="pl-bw-canvas" width="560" height="560" style="width:100%;height:100%;object-fit:contain;display:block;cursor:crosshair"></canvas>
+                                    <div id="pl-canvas-tip" style="position:absolute;left:8px;bottom:8px;background:rgba(15,23,42,.82);color:#f8fafc;font-size:11px;padding:4px 8px;border-radius:6px;pointer-events:none">
+                                        同步雷达校验：白=可走 · 黑=障碍 · 青线=视觉画线投影 · 绿虚线=机器人自主绕障轨迹
+                                    </div>
+                                </div>
+                                <div id="pl-detect-verdict" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#1e293b;color:#f8fafc;border:1px solid #334155;font-size:12px;font-weight:500;line-height:1.45">
+                                    机器人实时识别：等待接入黑白探测图…
+                                </div>
+                                <div id="pl-detect-list" class="mt-2 p-2 rounded-lg bg-slate-50 border border-slate-200/80 text-xs" style="max-height:110px;overflow:auto">
+                                    <span class="text-slate-400">等待实时目标识别数据…</span>
+                                </div>
+                                <div class="g1-sub" id="pl-nav-summary" style="margin-top:6px">等待导航台数据…</div>
+                            </div>
+
+                            <!-- 右：官方走跑稳站控制 + 三档步态 + 1→6 巡逻队列与断点续跑 -->
+                            <div class="space-y-3">
+                                <div class="g1-btn-row">
+                                    <span class="g1-group-label">导航与稳站</span>
+                                    <button type="button" class="g1-btn ghost" onclick="plNavStart(true)">干跑启动建图</button>
+                                    <button type="button" class="g1-btn primary" onclick="plNavStart(false)">★ 真走启动</button>
+                                    <button type="button" class="g1-btn ghost" onclick="plNavAction('estop/release', {})">解除导航急停</button>
+                                    <button type="button" class="g1-btn ghost" onclick="plNavAction('home', {})">🏠 设当前为HOME</button>
+                                    <button type="button" class="g1-btn ghost" onclick="plNavAction('keepout', {action:'clear'})">清禁行区</button>
+                                </div>
+
+                                <div class="g1-btn-row">
+                                    <span class="g1-group-label">步态档位</span>
+                                    <select id="pl-patrol-prof" class="g1-select" style="flex:1;min-width:190px">
+                                        <option value="ultra_safe_test">ultra_safe_test · 首测稳步档 (≤0.28m/s · 围栏3.0m · 停障0.60m)</option>
+                                        <option value="outdoor_test" selected>outdoor_test · 官方标准稳步档 1.2× (≤0.38m/s · 围栏8.0m · 停障0.55m)</option>
+                                        <option value="indoor_demo">indoor_demo · 室内展厅官方稳步档 (≤0.34m/s · 围栏5.0m · 停障0.48m)</option>
+                                    </select>
+                                    <button type="button" class="g1-btn ghost" onclick="plNavSetProfile()">应用档位</button>
+                                </div>
+
+                                <!-- 路线库 & 1→2→3→4→5→6 巡逻队列 -->
+                                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                                        <div class="text-xs font-semibold text-slate-800">路线库与 1→2→3→4→5→6 巡逻队列</div>
+                                        <select id="pl-loop-mode" class="g1-select" style="width:auto;min-width:130px">
+                                            <option value="once">单次走完稳站待命</option>
+                                            <option value="loop_home">循环巡逻</option>
+                                        </select>
+                                    </div>
+                                    <div id="pl-ckpt-bar" class="text-xs px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-100">
+                                        断点状态：无未完成断点
+                                    </div>
+                                    <div id="pl-route-list" class="motion-list" style="max-height:165px">
+                                        <div class="g1-sub">暂无已存路线：请在左侧黑白图上用滑鼠画线并点「💾 存为路线」。</div>
+                                    </div>
+                                    <div class="g1-btn-row">
+                                        <button type="button" class="g1-btn ghost" onclick="plStartQueuePatrol(true)">▶ 干跑预览队列</button>
+                                        <button type="button" class="g1-btn primary" onclick="plStartQueuePatrol(false)">★ 真走执行队列</button>
+                                        <button type="button" class="g1-btn danger" onclick="plPauseAndCkpt()">⏸ 暂停并存断点(保走跑态)</button>
+                                    </div>
+                                    <div class="g1-btn-row">
+                                        <button type="button" class="g1-btn ghost" onclick="plResumeCkpt(true)">↻ 断点续跑(干跑)</button>
+                                        <button type="button" class="g1-btn primary" onclick="plResumeCkpt(false)">↻ 断点真走续跑</button>
+                                        <button type="button" class="g1-btn ghost" onclick="plNavAction('patrol/home', {})">🏠 一键返航 HOME</button>
+                                    </div>
+                                </div>
+
+                                <details class="g1-details">
+                                    <summary>高级：手动坐标目标 / 多航点文本输入</summary>
+                                    <div class="g1-details-body space-y-2">
+                                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                                            <input id="pl-goal-x" type="number" step="0.2" value="1.0" class="rc-input" style="width:82px" placeholder="X(m)">
+                                            <input id="pl-goal-y" type="number" step="0.2" value="0.0" class="rc-input" style="width:82px" placeholder="Y(m)">
+                                            <input id="pl-goal-name" type="text" value="户外点A" class="rc-input" style="flex:1;min-width:90px" placeholder="点名">
+                                            <button type="button" class="g1-btn primary" onclick="plNavSendGoal()">前往该点</button>
+                                        </div>
+                                        <textarea id="pl-route-text" rows="2" class="rc-input" style="font-family:monospace;font-size:12px">点A,1.2,0.0
+点B,1.2,1.0
+回起点,0.0,0.0</textarea>
+                                        <div class="g1-btn-row">
+                                            <button type="button" class="g1-btn ghost" onclick="plNavSendRoute()">派发文本航点</button>
+                                            <button type="button" class="g1-btn ghost" onclick="plEnsureLidarStudio()">启动/刷新 8770 黑白探测</button>
+                                        </div>
+                                    </div>
+                                </details>
+
+                                <div class="g1-sub" id="pl-nav-feedback">就绪（暂停/急停均只发 StopMove + BalanceMode=0，绝不切出当前走跑模式、绝不发 Damp）</div>
                             </div>
                         </div>
                     </div>
@@ -546,6 +1033,26 @@
                                 </div>
                                 <button onclick="restartModule('vision')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">重启模块</button>
                             </div>
+                            <div class="py-3 flex items-center justify-between">
+                                <div class="flex items-center space-x-3">
+                                    <span id="proc-motion-dot" class="w-2.5 h-2.5 rounded-full bg-slate-300"></span>
+                                    <div>
+                                        <p class="text-sm font-medium text-slate-800">动作与运动规划桥 (motion_bridge.py :5012)</p>
+                                        <p id="proc-motion-pid" class="text-xs text-slate-400">PID: 未运行</p>
+                                    </div>
+                                </div>
+                                <button onclick="restartModule('motion')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">重启模块</button>
+                            </div>
+                            <div class="py-3 flex items-center justify-between">
+                                <div class="flex items-center space-x-3">
+                                    <span id="proc-nav5020-dot" class="w-2.5 h-2.5 rounded-full bg-slate-300"></span>
+                                    <div>
+                                        <p class="text-sm font-medium text-slate-800">激光雷达避障与导航接待台 (reception_app.py :5020)</p>
+                                        <p id="proc-nav5020-pid" class="text-xs text-slate-400">PID: 未运行</p>
+                                    </div>
+                                </div>
+                                <button onclick="restartModule('nav5020')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">重启模块</button>
+                            </div>
                         </div>
                     </div>
 
@@ -573,7 +1080,7 @@
                             <span id="llm-pill" class="g1-pill"><i class="g1-dot"></i><span>模型检测中</span></span>
                             <button onclick="startLlm()" class="g1-btn ghost">启动模型</button>
                             <button onclick="stopLlm()" class="g1-btn ghost">关闭模型</button>
-                            <button onclick="refreshLlm()" class="g1-btn ghost">重连</button>
+                            <button onclick="refreshLlm()" class="g1-btn ghost" title="重新检测本地模型服务状态">刷新模型状态</button>
                         </div>
                     </div>
 
@@ -600,7 +1107,7 @@
 
                             <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
                                 <button class="g1-btn primary" onclick="micStart()">开始监听</button>
-                                <button class="g1-btn ghost" onclick="micStop()">停止</button>
+                                <button class="g1-btn ghost" onclick="micStop()">停止监听</button>
                             </div>
 
                             <div style="margin-top:16px">
@@ -619,7 +1126,7 @@
                             <div class="g1-card-head">
                                 <div>
                                     <div class="g1-card-title">② 生成 · 记忆点与图案</div>
-                                    <div class="g1-sub" id="rc-gen-sub">本机 qwen3:8b 负责提炼与选图案</div>
+                                    <div class="g1-sub" id="rc-gen-sub">随包千逐 9B（qianzhu-9b）负责提炼与选图案</div>
                                 </div>
                                 <span id="rc-gen-pill" class="g1-pill"><i class="g1-dot"></i><span>待生成</span></span>
                             </div>
@@ -649,7 +1156,7 @@
                             </div>
 
                             <button class="g1-btn ghost" style="width:100%;margin-top:14px" onclick="rcRegenerate()">
-                                换一个（重新生成）
+                                重新生成
                             </button>
                             <div class="g1-sub" style="margin-top:10px" id="rc-gen-info">—</div>
                         </div>
@@ -804,9 +1311,9 @@
 
                             <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
                                 <button id="g1-mic-start" onclick="micStart()" class="g1-btn primary">开始自动监听</button>
-                                <button id="g1-mic-stop" onclick="micStop()" class="g1-btn ghost">停止</button>
-                                <button onclick="downloadWav()" class="g1-btn ghost">下载整段</button>
-                                <button onclick="clearSegments()" class="g1-btn ghost">清空片段</button>
+                                <button id="g1-mic-stop" onclick="micStop()" class="g1-btn ghost">停止监听</button>
+                                <button onclick="downloadWav()" class="g1-btn ghost" title="下载本次监听到的整段录音 WAV">下载整段录音</button>
+                                <button onclick="clearSegments()" class="g1-btn ghost" title="清空自动切句列表">清空片段</button>
                             </div>
                             <div class="g1-sub" style="margin-top:10px;line-height:1.6">
                                 开一次就一直听：说话自动切成一句一句（VAD，静音 0.5 秒断句），
@@ -843,15 +1350,267 @@
                             <textarea id="g1-tts-text" rows="4" placeholder="输入要机器人说的话，例如：你好呀，我是时迁。"
                                       style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #e2e8f0;border-radius:12px;font-size:13px;color:#334155;background:#f8fafc;resize:vertical;"></textarea>
                             <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-                                <button onclick="robotSay()" class="g1-btn primary">让机器人念</button>
-                                <button onclick="robotSay('你好呀，我是时迁。说一句想被记住的话，我为你定格一个光影姿态。')" class="g1-btn ghost">欢迎语</button>
-                                <button onclick="robotSay('没听清，请再说一遍。')" class="g1-btn ghost">没听清</button>
+                                <button onclick="robotSay()" class="g1-btn primary">播报上方文字</button>
+                                <button onclick="robotSay('你好呀，我是时迁。说一句想被记住的话，我为你定格一个光影姿态。')" class="g1-btn ghost">播放欢迎语</button>
+                                <button onclick="robotSay('没听清，请再说一遍。')" class="g1-btn ghost">播放「没听清」</button>
+                                <button onclick="setSensorVol90()" class="g1-btn ghost" title="把机器人喇叭音量设为 90">音量设为 90</button>
                             </div>
                             <div class="g1-sub" style="margin-top:10px;line-height:1.6">
-                                走的是机器人自己的语音服务，不经过电脑音箱，也不依赖 edge-tts。
+                                走机器人自带语音服务，不经过电脑音箱，也不依赖 edge-tts。
                             </div>
                         </div>
                     </div>
+
+                    <!-- 2026-12-22 新增：歌曲点唱 · 才艺舞台（只唱歌 / 只做4套手势 / 配乐+手势） -->
+                    <div class="g1-card" style="margin-top:20px">
+                        <div class="g1-card-head">
+                            <div>
+                                <div class="g1-card-title">歌曲点唱</div>
+                                <div class="g1-sub">曲库：主控台 music/ 目录（16kHz 单声道 WAV）· 每首可选只唱歌或配乐+手势（纯双臂稳姿4套编舞，不动腿、不弯腰）· 播放期间自动静音切句防回声</div>
+                            </div>
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                                <span id="music-status-badge" class="g1-badge">就绪</span>
+                                <button type="button" class="g1-btn primary" onclick="musicLibDance()" title="不播放歌曲，只循环执行4套纯双臂稳姿手势">只做4套手势（不唱歌）</button>
+                                <button type="button" class="g1-btn danger" onclick="musicLibStop()" title="停止当前歌曲与配乐手势">停止播放 / 手势</button>
+                            </div>
+                        </div>
+                        <div class="music-vol-bar" style="margin-bottom:10px">
+                            <span class="music-vol-label">🔊 音乐音量</span>
+                            <button type="button" class="music-vol-btn" onclick="musicVolStep(-10)" title="降低 10%">-</button>
+                            <input type="range" class="music-vol-range" min="0" max="100" step="1" value="80" oninput="musicVolOnInput(this.value)" onchange="musicVolCommit(this.value)" aria-label="音乐音量">
+                            <button type="button" class="music-vol-btn" onclick="musicVolStep(10)" title="提高 10%">+</button>
+                            <span class="music-vol-val">80%</span>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(0)">静音</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(40)">40%</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(70)">70%</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolCommit(100)">100%</button>
+                            <button type="button" class="music-vol-btn" onclick="musicVolLoad(true)" title="读取机器人当前硬件音量">读取</button>
+                            <span class="music-vol-hint">就绪</span>
+                        </div>
+                        <div id="music-list" class="motion-list">
+                            <div class="g1-sub">正在读取曲库…</div>
+                        </div>
+                    </div>
+                    <script>
+                        var _musicPollTimer = null;
+                        function _musicFmtSec(s) {
+                            s = Math.max(0, Number(s) || 0);
+                            return s.toFixed(1) + 's';
+                        }
+                        function musicLibSetBadge(text) {
+                            var el = document.getElementById('music-status-badge');
+                            if (el) el.textContent = text;
+                            var sc = document.getElementById('showcase-status-badge');
+                            if (sc) sc.textContent = text;
+                        }
+                        function musicLibBadgeText(d) {
+                            if (d.playing && d.ready) {
+                                var t = '播放中：' + (d.current || '') + ' ' + _musicFmtSec(d.pos) + ' / ' + _musicFmtSec(d.dur);
+                                if (d.dancing) t += ' · 手势：' + (d.dance_label || '纯双臂4套轮播');
+                                return t;
+                            }
+                            if (d.playing && !d.ready) return '准备起播…';
+                            if (d.dancing) return '手势中：' + (d.dance_label || '纯双臂4套轮播');
+                            return '就绪';
+                        }
+                        function musicLibRender(items) {
+                            var box = document.getElementById('music-list');
+                            if (!box) return;
+                            if (!items || !items.length) {
+                                box.innerHTML = '<div class="g1-sub">曲库还是空的：把 16kHz 单声道 WAV 放进 时迁主控台_1.1.0/music 就能点唱。</div>';
+                                return;
+                            }
+                            box.innerHTML = '';
+                            items.forEach(function (it) {
+                                var row = document.createElement('div');
+                                row.className = 'motion-row';
+                                row.style.cursor = 'default';
+                                var nm = document.createElement('div');
+                                nm.className = 'nm';
+                                nm.textContent = it.name;
+                                var meta = document.createElement('div');
+                                meta.className = 'meta';
+                                meta.textContent = _musicFmtSec(it.dur);
+                                var act = document.createElement('div');
+                                act.className = 'act';
+                                var btnSing = document.createElement('button');
+                                btnSing.textContent = '只唱歌';
+                                btnSing.title = '播放歌曲，不做动作';
+                                btnSing.onclick = function () { musicLibPlay(it.file, it.name, false); };
+                                var btnBoth = document.createElement('button');
+                                btnBoth.textContent = '配乐+手势';
+                                btnBoth.title = '播放歌曲并轮播4套纯双臂稳姿手势（不动腿、高刚度直立锁腰）';
+                                btnBoth.onclick = function () { musicLibPlay(it.file, it.name, true); };
+                                act.appendChild(btnSing);
+                                act.appendChild(btnBoth);
+                                row.appendChild(nm);
+                                row.appendChild(meta);
+                                row.appendChild(act);
+                                box.appendChild(row);
+                            });
+                        }
+                        function musicLibPollStart() {
+                            if (_musicPollTimer) return;
+                            _musicPollTimer = setInterval(musicLibRefresh, 1000);
+                        }
+                        function musicLibPollStop() {
+                            if (_musicPollTimer) { clearInterval(_musicPollTimer); _musicPollTimer = null; }
+                        }
+                        async function musicLibRefresh() {
+                            try {
+                                var r = await fetch('/api/music/list');
+                                var d = await r.json();
+                                musicLibSetBadge(musicLibBadgeText(d));
+                                if (!d.playing && !d.dancing) musicLibPollStop();
+                            } catch (e) { /* 轮询失败不打断页面 */ }
+                        }
+                        async function musicLibPlay(file, name, dance) {
+                            if (_musicVolDirty) {
+                                await musicVolCommit(_musicVolVal);
+                            }
+                            musicLibSetBadge(dance ? '准备起播并配舞…' : '准备起播…');
+                            try {
+                                var r = await fetch('/api/music/play', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ file: file, dance: !!dance })
+                                });
+                                var d = await r.json();
+                                if (d.ok) {
+                                    musicLibSetBadge(dance ? ('边唱边跳：' + name) : ('播放中：' + name));
+                                    musicLibPollStart();
+                                } else {
+                                    musicLibSetBadge('失败：' + (d.msg || '播放失败'));
+                                }
+                            } catch (e) {
+                                musicLibSetBadge('失败：传感器桥未连接');
+                            }
+                        }
+                        async function musicLibDance() {
+                            musicLibSetBadge('启动配舞…');
+                            try {
+                                var r = await fetch('/api/music/dance', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: '{}'
+                                });
+                                var d = await r.json();
+                                if (d.ok) {
+                                    musicLibSetBadge('配舞中…');
+                                    musicLibPollStart();
+                                } else {
+                                    musicLibSetBadge('失败：' + (d.msg || '配舞失败'));
+                                }
+                            } catch (e) {
+                                musicLibSetBadge('失败：动作桥未连接');
+                            }
+                        }
+                        async function musicLibStop() {
+                            try {
+                                var r = await fetch('/api/music/stop', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: '{}'
+                                });
+                                var d = await r.json();
+                                musicLibSetBadge(d.ok ? '已停止' : ('失败：' + (d.msg || '停止失败')));
+                            } catch (e) {
+                                musicLibSetBadge('失败：传感器桥未连接');
+                            }
+                            musicLibPollStop();
+                        }
+                        var _musicVolVal = 80;
+                        var _musicVolDirty = false;
+                        var _musicVolSeq = 0;
+                        var _musicVolStepTimer = null;
+                        function musicVolSyncUI(v, hint) {
+                            var n = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+                            _musicVolVal = n;
+                            document.querySelectorAll('.music-vol-range').forEach(function (el) { el.value = String(n); });
+                            document.querySelectorAll('.music-vol-val').forEach(function (el) { el.textContent = n + '%'; });
+                            if (typeof hint === 'string') {
+                                document.querySelectorAll('.music-vol-hint').forEach(function (el) { el.textContent = hint; });
+                            }
+                            return n;
+                        }
+                        function musicVolOnInput(v) {
+                            musicVolSyncUI(v);
+                        }
+                        async function musicVolCommit(v) {
+                            if (_musicVolStepTimer) { clearTimeout(_musicVolStepTimer); _musicVolStepTimer = null; }
+                            var n = musicVolSyncUI(v, '设置中…');
+                            try { localStorage.setItem('shiqian_music_vol', String(n)); } catch (e) {}
+                            var seq = ++_musicVolSeq;
+                            try {
+                                var r = await fetch('/api/sensors/volume', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ volume: n })
+                                });
+                                var d = await r.json();
+                                if (seq !== _musicVolSeq) return d;
+                                if (d && d.ok) {
+                                    var actual = (d.volume !== undefined && d.volume !== null) ? d.volume : n;
+                                    _musicVolDirty = false;
+                                    musicVolSyncUI(actual, '已设为 ' + Math.round(Number(actual)) + '%');
+                                } else {
+                                    _musicVolDirty = true;
+                                    musicVolSyncUI(n, '未连接（已暂存）');
+                                }
+                                return d;
+                            } catch (e) {
+                                if (seq !== _musicVolSeq) return null;
+                                _musicVolDirty = true;
+                                musicVolSyncUI(n, '未连接（已暂存）');
+                                return null;
+                            }
+                        }
+                        function musicVolStep(delta) {
+                            var n = musicVolSyncUI(_musicVolVal + Number(delta || 0), '待提交…');
+                            if (_musicVolStepTimer) clearTimeout(_musicVolStepTimer);
+                            _musicVolStepTimer = setTimeout(function () {
+                                _musicVolStepTimer = null;
+                                musicVolCommit(n);
+                            }, 220);
+                        }
+                        async function musicVolLoad(manual) {
+                            if (manual) musicVolSyncUI(_musicVolVal, '读取中…');
+                            try {
+                                var r = await fetch('/api/sensors/volume');
+                                var d = await r.json();
+                                if (d && d.ok && d.volume !== undefined && d.volume !== null) {
+                                    _musicVolDirty = false;
+                                    musicVolSyncUI(d.volume, '已同步 ' + Math.round(Number(d.volume)) + '%');
+                                    try { localStorage.setItem('shiqian_music_vol', String(Math.round(Number(d.volume)))); } catch (e) {}
+                                } else if (manual) {
+                                    musicVolSyncUI(_musicVolVal, '读取失败：' + ((d && d.msg) || '离线'));
+                                }
+                            } catch (e) {
+                                if (manual) musicVolSyncUI(_musicVolVal, '传感器桥未连接');
+                            }
+                        }
+                        (async function musicLibLoad() {
+                            try {
+                                var savedVol = localStorage.getItem('shiqian_music_vol');
+                                if (savedVol !== null && savedVol !== '' && !isNaN(Number(savedVol))) {
+                                    musicVolSyncUI(savedVol, '已恢复本地音量');
+                                }
+                            } catch (e) {}
+                            musicVolLoad(false);
+                            try {
+                                var r = await fetch('/api/music/list');
+                                var d = await r.json();
+                                musicLibRender(d.data || []);
+                                if (d.playing || d.dancing) {
+                                    musicLibSetBadge(musicLibBadgeText(d));
+                                    musicLibPollStart();
+                                }
+                            } catch (e) {
+                                var box = document.getElementById('music-list');
+                                if (box) box.innerHTML = '<div class="g1-sub">曲库读取失败（主控台接口不可用）</div>';
+                            }
+                        })();
+                    </script>
 
                     <div class="g1-grid g1-grid-3">
                         <!-- IMU -->
@@ -911,16 +1670,238 @@
 
                 <!-- 视图 3.6：动作模组 -->
                 <section id="tab-motion" class="hidden space-y-6">
-                    <div class="flex items-center justify-between">
+                    <div class="flex items-center justify-between flex-wrap gap-3 sec-head-sticky">
                         <div>
-                            <h1 class="text-2xl font-bold tracking-tight text-slate-900">动作与剪影</h1>
-                            <p class="text-sm text-slate-500 mt-1">导入动作模组 → 回放到机器人 → 看关节曲线；接待页的「摆姿势」也从这里的动作库取</p>
+                            <h1 class="text-2xl font-bold tracking-tight text-slate-900">动作控制</h1>
+                            <p class="text-sm text-slate-500 mt-1">轻柔手势、全身舞蹈、宇树官方动作库与动作回放；页面顶部「停止当前动作」随时可停</p>
                         </div>
-                        <div class="flex items-center space-x-2">
+                        <div class="flex items-center space-x-2 flex-wrap">
                             <span id="motion-link-pill" class="g1-pill"><i class="g1-dot"></i><span>桥未启动</span></span>
                             <button onclick="startMotionBridge()" class="g1-btn ghost">启动动作桥</button>
+                            <button type="button" class="g1-btn danger" onclick="motionStop()" title="立即停止当前手势、舞蹈或动作回放">停止当前动作</button>
                         </div>
                     </div>
+
+                    <!-- FSM=200 轻柔上肢快捷动作 -->
+                    <div class="g1-card">
+                        <div class="g1-card-head">
+                            <div>
+                                <div class="g1-card-title">轻柔上肢手势</div>
+                                <div class="g1-sub">FSM=200 安全上肢：腿脚零指令、单关节幅度 ≤28°、倾角 &gt;15° 自动保护</div>
+                            </div>
+                            <span id="gentle-arm-status" class="g1-badge">就绪</span>
+                        </div>
+                        <div class="g1-btn-row">
+                            <button type="button" class="g1-btn primary" onclick="triggerGentleArm('A')">A · 右臂温柔挥手</button>
+                            <button type="button" class="g1-btn primary" onclick="triggerGentleArm('B')">B · 双臂展开欢迎</button>
+                            <button type="button" class="g1-btn primary" onclick="triggerGentleArm('C')">C · 右手抚胸致谢</button>
+                        </div>
+                    </div>
+                    <script>
+                    async function triggerGentleArm(aid){
+                        const el = document.getElementById('gentle-arm-status');
+                        if(el) el.textContent = '执行动作 ' + aid + '…';
+                        try{
+                            const r = await fetch('/api/motion/gentle_arm', {
+                                method:'POST', headers:{'Content-Type':'application/json'},
+                                body: JSON.stringify({action_id: aid, hold_sec: 2.4})
+                            });
+                            const d = await r.json();
+                            if(el) el.textContent = d.ok ? ('完成：' + (d.msg||aid)) : ('失败：' + (d.msg||'失败'));
+                        }catch(e){ if(el) el.textContent = '失败：动作桥未连接'; }
+                    }
+                    async function setSensorVol90(){
+                        if (typeof musicVolCommit === 'function') {
+                            const d = await musicVolCommit(90);
+                            if (typeof showToast === 'function') showToast(d && d.ok ? ('已完成：' + (d.msg || '音量设为 90')) : ('设置失败：' + ((d && d.msg) || '传感器桥未连接')));
+                            return;
+                        }
+                        try{
+                            const r = await fetch('/api/sensors/volume', {
+                                method:'POST', headers:{'Content-Type':'application/json'},
+                                body: JSON.stringify({volume: 90})
+                            });
+                            const d = await r.json();
+                            if(typeof showToast === 'function') showToast(d.ok ? ('已完成：' + (d.msg||'音量设为 90')) : ('设置失败：' + (d.msg||'失败')));
+                        }catch(e){ if(typeof showToast === 'function') showToast('设置失败：传感器桥未连接'); }
+                    }
+                    </script>
+
+                    <!-- 2026-12-28 升级：纯双臂配乐手势（稳姿不弯腰 · 不动腿 · 侧平面大外展防前倾） -->
+                    <div class="g1-card">
+                        <div class="g1-card-head">
+                            <div>
+                                <div class="g1-card-title">纯双臂配乐手势（稳姿不弯腰 · 不动腿）</div>
+                                <div class="g1-sub">全程零下肢指令、高刚度直立锁腰（kp=220）、侧平面大外展减小前倾力矩；倾角 &gt;14° 自动保护，曲终自动平滑归位</div>
+                            </div>
+                            <div style="display:flex;gap:8px;align-items:center">
+                                <span id="wholebody-dance-status" class="g1-badge">4 套稳姿手势</span>
+                            </div>
+                        </div>
+                        <div class="g1-btn-row" style="margin-bottom:10px">
+                            <span class="g1-group-label">展演</span>
+                            <button type="button" class="g1-btn primary" onclick="showcasePlayMusicAndGestures()">🎵 一键配乐4套轮播（阳光总在风雨后）</button>
+                            <button type="button" class="g1-btn ghost" onclick="musicLibDance()">🙌 只做4套循环手势（无音乐）</button>
+                            <button type="button" class="g1-btn danger" onclick="musicLibStop()">■ 停止音乐/手势</button>
+                        </div>
+                        <div class="g1-btn-row">
+                            <span class="g1-group-label">手势</span>
+                            <button type="button" class="g1-btn primary" onclick="triggerWholebodyDance('sway_groove', '阳光展翅·双挥手比心 (10.5s)')">阳光展翅·双挥手比心 (10.5s)</button>
+                            <button type="button" class="g1-btn primary" onclick="triggerWholebodyDance('spin_welcome', '交响指挥·左右画波浪 (11.7s)')">交响指挥·左右画波浪 (11.7s)</button>
+                            <button type="button" class="g1-btn primary" onclick="triggerWholebodyDance('tango_step', '节奏拍手·加油欢呼 (11.2s)')">节奏拍手·加油欢呼 (11.2s)</button>
+                            <button type="button" class="g1-btn primary" onclick="triggerWholebodyDance('waist_drum_full', '温暖拥抱·飞吻致谢 (12.3s)')">温暖拥抱·飞吻致谢 (12.3s)</button>
+                        </div>
+                    </div>
+                    <script>
+                    async function triggerWholebodyDance(did, label){
+                        const el = document.getElementById('wholebody-dance-status');
+                        const msg0 = '启动 ' + label + '…';
+                        if(el) el.textContent = msg0;
+                        if(typeof musicLibSetBadge === 'function') musicLibSetBadge(msg0);
+                        try{
+                            const r = await fetch('/api/motion/wholebody_dance', {
+                                method:'POST', headers:{'Content-Type':'application/json'},
+                                body: JSON.stringify({dance_id: did, dry: false, speed_scale: 1.0})
+                            });
+                            const d = await r.json();
+                            const msg = d.ok ? ('✓ ' + (d.msg||label)) : ('⚠ ' + (d.msg||'启动失败'));
+                            if(el) el.textContent = msg;
+                            if(typeof musicLibSetBadge === 'function') musicLibSetBadge(msg);
+                            if(d.ok && typeof musicLibPollStart === 'function') musicLibPollStart();
+                        }catch(e){
+                            if(el) el.textContent = '✗ 动作桥未连接';
+                            if(typeof musicLibSetBadge === 'function') musicLibSetBadge('✗ 动作桥未连接');
+                        }
+                    }
+                    async function applyGentleGaitConsole(){
+                        const el = document.getElementById('wholebody-dance-status');
+                        if(el) el.textContent = '下发轻柔步态…';
+                        try{
+                            const r = await fetch('/api/motion/gait_profile', {
+                                method:'POST', headers:{'Content-Type':'application/json'},
+                                body: JSON.stringify({swing_height: 0.03, speed_mode: 0, balance_mode: 0})
+                            });
+                            const d = await r.json();
+                            if(el) el.textContent = d.ok ? ('✓ ' + (d.msg||'已套用轻柔步态')) : ('⚠ ' + (d.msg||'失败'));
+                        }catch(e){ if(el) el.textContent = '✗ 动作桥未连接'; }
+                    }
+                    </script>
+
+                    <!-- 2026-12-21 新增：宇树官方内置动作库（23 标准 + 4 长表演 · 下发命令由机器人自主执行） -->
+                    <div class="g1-card">
+                        <div class="g1-card-head">
+                            <div>
+                                <div class="g1-card-title">宇树官方动作库（23 标准 + 4 长表演）</div>
+                                <div class="g1-sub">FSM 500/501/801 由固件执行；FSM=200 时自动改用本地等效上肢动作（仅腰+双臂，无腿脚指令，倾角 &gt;15° 自动中止）</div>
+                            </div>
+                            <div style="display:flex;gap:8px;align-items:center">
+                                <span id="unitree-arm-status" class="g1-badge">已内置 23+4</span>
+                                <button type="button" class="g1-btn ghost" onclick="runUnitreePreset(99, '释放双臂归位')" title="执行官方 #99 动作，放下双臂回到自然姿态">释放双臂归位</button>
+                            </div>
+                        </div>
+                        <div style="margin-bottom:10px">
+                            <div class="g1-sub" style="margin-bottom:6px;font-weight:600;color:#334155">常用接待（8 个）</div>
+                            <div id="unitree-presets-common" style="display:flex;gap:7px;flex-wrap:wrap"></div>
+                        </div>
+                        <details class="g1-details">
+                            <summary>互动与趣味（14 个）</summary>
+                            <div class="g1-details-body">
+                                <div id="unitree-presets-fun" style="display:flex;gap:7px;flex-wrap:wrap"></div>
+                            </div>
+                        </details>
+                        <details class="g1-details">
+                            <summary>内置长表演舞蹈（4 个）</summary>
+                            <div class="g1-details-body">
+                                <div id="unitree-customs-box" style="display:flex;gap:7px;flex-wrap:wrap"></div>
+                            </div>
+                        </details>
+                    </div>
+                    <script>
+                    const UNITREE_FALLBACK_PRESETS = [
+                        {id:25,label:'挥手打招呼',group:'常用接待'},{id:26,label:'高举挥手',group:'常用接待'},
+                        {id:27,label:'握手',group:'常用接待'},{id:18,label:'击掌',group:'常用接待'},
+                        {id:19,label:'拥抱',group:'常用接待'},{id:20,label:'双手比心',group:'常用接待'},
+                        {id:21,label:'右手比心',group:'常用接待'},{id:33,label:'右手抚胸致谢',group:'常用接待'},
+                        {id:11,label:'双手飞吻',group:'互动趣味'},{id:12,label:'左手飞吻',group:'互动趣味'},
+                        {id:13,label:'右手飞吻',group:'互动趣味'},{id:24,label:'奥特曼光线',group:'互动趣味'},
+                        {id:15,label:'双手举高',group:'互动趣味'},{id:23,label:'举右手',group:'互动趣味'},
+                        {id:34,label:'双手向右上举',group:'互动趣味'},{id:1,label:'回头挥手',group:'互动趣味'},
+                        {id:17,label:'双手夹持',group:'互动趣味'},{id:22,label:'摆手拒绝',group:'互动趣味'},
+                        {id:36,label:'双手前推',group:'互动趣味'},{id:28,label:'拳击左手胜',group:'互动趣味'},
+                        {id:29,label:'拳击右手胜',group:'互动趣味'},{id:30,label:'拳击双手胜',group:'互动趣味'}
+                    ];
+                    const UNITREE_FALLBACK_CUSTOMS = [
+                        {name:'Throw_money',label:'撒钱舞',time:8.1},
+                        {name:'Spin_discs',label:'打碟舞',time:6.9},
+                        {name:'Scratch_head',label:'挠头卖萌',time:8.1},
+                        {name:'Waist_Drum_Dance',label:'腰鼓舞',time:9.5}
+                    ];
+                    function renderUnitreeActionButtons(presets, customs){
+                        const cBox = document.getElementById('unitree-presets-common');
+                        const fBox = document.getElementById('unitree-presets-fun');
+                        const dBox = document.getElementById('unitree-customs-box');
+                        if(!cBox || !fBox || !dBox) return;
+                        cBox.innerHTML = ''; fBox.innerHTML = ''; dBox.innerHTML = '';
+                        (presets || UNITREE_FALLBACK_PRESETS).forEach(a => {
+                            if(a.id === 99) return;
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            btn.className = 'g1-btn ' + (a.group === '常用接待' ? 'primary' : 'ghost');
+                            btn.textContent = (a.label || a.name);
+                            btn.onclick = () => runUnitreePreset(a.id, a.label || a.name);
+                            (a.group === '常用接待' ? cBox : fBox).appendChild(btn);
+                        });
+                        (customs || UNITREE_FALLBACK_CUSTOMS).forEach(c => {
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            btn.className = 'g1-btn ghost';
+                            btn.style.border = '1px solid #c7d2fe';
+                            btn.textContent = (c.label || c.name) + ' (' + c.time + 's)';
+                            btn.onclick = () => runUnitreeCustom(c.name, c.label || c.name);
+                            dBox.appendChild(btn);
+                        });
+                    }
+                    async function loadUnitreeActions(){
+                        renderUnitreeActionButtons(UNITREE_FALLBACK_PRESETS, UNITREE_FALLBACK_CUSTOMS);
+                        try{
+                            const r = await fetch('/api/motion/arm_actions');
+                            const d = await r.json();
+                            if(d.ok && d.presets){
+                                renderUnitreeActionButtons(d.presets, d.customs);
+                                const el = document.getElementById('unitree-arm-status');
+                                if(el) el.textContent = d.live ? '已连接实机 (23+4)' : '本地目录就绪 (23+4)';
+                            }
+                        }catch(e){}
+                    }
+                    async function runUnitreePreset(id, label){
+                        const el = document.getElementById('unitree-arm-status');
+                        if(el) el.textContent = '下发 #' + id + ' ' + label + '…';
+                        try{
+                            const r = await fetch('/api/motion/arm_action', {
+                                method:'POST', headers:{'Content-Type':'application/json'},
+                                body: JSON.stringify({action_id: id})
+                            });
+                            const d = await r.json();
+                            const local = String(d.msg || '').includes('本地等效');
+                            if(el) el.textContent = d.ok ? ('✓ ' + label + (local ? '（本地等效上肢动作）' : '（固件执行）')) : ('⚠ ' + (d.msg || '执行失败'));
+                        }catch(e){ if(el) el.textContent = '✗ 动作桥未连接'; }
+                    }
+                    async function runUnitreeCustom(name, label){
+                        if(!confirm('即将执行长表演「' + label + '」（' + name + '）：FSM 500/501/801 由宇树固件执行，FSM=200 自动改用本地等效上肢动作。请确认双臂半径 1 m 内无障碍。确定？')) return;
+                        const el = document.getElementById('unitree-arm-status');
+                        if(el) el.textContent = '下发长表演 ' + label + '…';
+                        try{
+                            const r = await fetch('/api/motion/arm_action', {
+                                method:'POST', headers:{'Content-Type':'application/json'},
+                                body: JSON.stringify({custom_name: name})
+                            });
+                            const d = await r.json();
+                            const local = String(d.msg || '').includes('本地等效');
+                            if(el) el.textContent = d.ok ? ('✓ ' + label + (local ? '（本地等效·约 10s）' : '')) : ('⚠ ' + (d.msg || '执行失败'));
+                        }catch(e){ if(el) el.textContent = '✗ 动作桥未连接'; }
+                    }
+                    loadUnitreeActions();
+                    </script>
 
                     <div class="g1-grid g1-grid-2">
                         <!-- 导入 -->
@@ -932,14 +1913,13 @@
                                 </div>
                             </div>
                             <div id="motion-drop" class="motion-drop">
-                                <div style="font-size:26px;line-height:1">📂</div>
                                 <div style="margin-top:8px;font-weight:600">把动作文件拖到这里</div>
                                 <div class="g1-sub" style="margin-top:6px">或点下面的按钮选择文件</div>
                                 <input id="motion-file" type="file" accept=".g1motion,.npy,.csv" style="display:none" onchange="motionPickFile(this)">
                                 <button class="g1-btn primary" style="margin-top:14px" onclick="document.getElementById('motion-file').click()">选择文件</button>
                             </div>
                             <div class="g1-sub" style="margin-top:12px;line-height:1.7">
-                                文件来自 G1 管道界面的「💾 保存动作模组」。一个文件自带帧率、
+                                文件来自 G1 管道界面的「保存动作模组」。一个文件自带帧率、
                                 关节顺序和元数据，换台电脑也能直接导入。
                             </div>
                         </div>
@@ -981,8 +1961,8 @@
                             </div>
 
                             <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
-                                <button id="motion-play-btn" class="g1-btn primary" onclick="motionPlay()">▶ 回放到机器人</button>
-                                <button class="g1-btn danger" onclick="motionStop()">⛔ 停止</button>
+                                <button id="motion-play-btn" class="g1-btn primary" onclick="motionPlay()">回放到机器人</button>
+                                <span class="g1-sub-tight">停止回放请点页面顶部「停止当前动作」</span>
                             </div>
                             <div class="g1-sub" style="margin-top:10px;line-height:1.7">
                                 arm_sdk：机器人自己站着保持平衡，只接管腰+双臂，最安全；<br>
@@ -1062,6 +2042,93 @@
                     </div>
                 </section>
 
+                <!-- 视图 5.5：激光雷达「隔空空气琴」（全息激光结界） -->
+                <section id="tab-airharp" class="hidden space-y-5">
+                    <div class="flex items-center justify-between flex-wrap gap-3">
+                        <div>
+                            <h1 class="text-2xl font-bold tracking-tight text-slate-900">✨ 激光雷达 · 隔空空气琴</h1>
+                            <p class="text-sm text-slate-500 mt-1">走进 0.4~3.2m 激光结界即自动扣背景锁人、拨弦奏响五声音阶（怎么走都好听），可选联动 G1 稳姿双臂指挥（不动腿）</p>
+                        </div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span id="airharp-status-badge" class="g1-badge">已休眠 · 点击「开启激光结界」启动</span>
+                            <button type="button" id="airharp-start-btn" class="g1-btn primary" onclick="AirHarp.start()">✨ 开启激光结界</button>
+                            <button type="button" id="airharp-stop-btn" class="g1-btn danger" style="display:none" onclick="AirHarp.stop()">■ 关闭结界</button>
+                            <button type="button" class="g1-btn ghost" onclick="AirHarp.toggleFullscreen()">⛶ 全屏大屏</button>
+                        </div>
+                    </div>
+
+                    <div id="airharp-stage-wrap" class="rounded-2xl overflow-hidden border border-slate-800 shadow-2xl" style="background:#030712">
+                        <div class="flex items-center justify-between flex-wrap gap-3 px-4 py-2.5 text-xs" style="background:rgba(15,23,42,.92);border-bottom:1px solid rgba(56,189,248,.18);color:#cbd5e1">
+                            <div class="flex items-center gap-3 flex-wrap">
+                                <label class="flex items-center gap-1.5">
+                                    <span style="color:#94a3b8">输入源</span>
+                                    <select onchange="AirHarp.setSource(this.value)" class="rounded-lg px-2 py-1 text-xs" style="background:#0f172a;border:1px solid #334155;color:#e2e8f0">
+                                        <option value="auto">自动（雷达优先/鼠标模拟）</option>
+                                        <option value="mouse">鼠标模拟体验（零硬件）</option>
+                                        <option value="lidar">强制实机 Mid-360 雷达</option>
+                                    </select>
+                                </label>
+                                <label class="flex items-center gap-1.5">
+                                    <span style="color:#94a3b8">找人</span>
+                                    <select onchange="AirHarp.setDetectMode(this.value)" class="rounded-lg px-2 py-1 text-xs" style="background:#0f172a;border:1px solid #334155;color:#e2e8f0">
+                                        <option value="bg">智能扣背景找人（推荐）</option>
+                                        <option value="front">仅前方 ±90° 找最近</option>
+                                        <option value="all">全向 360° 最近物体</option>
+                                    </select>
+                                </label>
+                                <button type="button" onclick="AirHarp.recalibrateBg()" class="rounded-lg px-2.5 py-1 text-xs font-medium" style="background:#1e293b;border:1px solid #38bdf8;color:#7dd3fc;cursor:pointer" title="按当前空场重新学习静态墙体背景，之后走入的人会被立刻锁定">🎯 校准空场背景</button>
+                                <label class="flex items-center gap-1.5">
+                                    <span style="color:#94a3b8">出声</span>
+                                    <select onchange="AirHarp.setAudioOut(this.value)" class="rounded-lg px-2 py-1 text-xs" style="background:#0f172a;border:1px solid #22d3ee;color:#7dd3fc">
+                                        <option value="robot" selected>🤖 机器人喇叭（默认）</option>
+                                        <option value="both">🔊 机器人+电脑同响</option>
+                                        <option value="pc">💻 仅电脑出声</option>
+                                    </select>
+                                </label>
+                                <label class="flex items-center gap-1.5">
+                                    <span style="color:#94a3b8">音色</span>
+                                    <select onchange="AirHarp.setTimbre(this.value)" class="rounded-lg px-2 py-1 text-xs" style="background:#0f172a;border:1px solid #334155;color:#e2e8f0">
+                                        <option value="guzheng">空灵古筝</option>
+                                        <option value="harp">科幻竖琴</option>
+                                        <option value="chime">赛博风铃</option>
+                                    </select>
+                                </label>
+                                <label class="flex items-center gap-1.5">
+                                    <span style="color:#94a3b8">调式</span>
+                                    <select onchange="AirHarp.setScale(this.value)" class="rounded-lg px-2 py-1 text-xs" style="background:#0f172a;border:1px solid #334155;color:#e2e8f0">
+                                        <option value="gong">五声宫调 (C-D-E-G-A)</option>
+                                        <option value="yu">星际羽调 (A-C-D-E-G)</option>
+                                        <option value="major">晴空五声 (F-G-A-C-D)</option>
+                                    </select>
+                                </label>
+                                <label class="flex items-center gap-1.5">
+                                    <span style="color:#94a3b8">音量</span>
+                                    <input id="airharp-vol-input" type="range" min="0" max="100" value="72" oninput="AirHarp.setVolume(this.value)" style="width:90px;accent-color:#22d3ee">
+                                    <span id="airharp-vol-val" style="min-width:34px;font-variant-numeric:tabular-nums;color:#e2e8f0">72%</span>
+                                </label>
+                            </div>
+                            <div class="flex items-center gap-3 flex-wrap">
+                                <label class="flex items-center gap-1.5 cursor-pointer" title="开启后同步驱动 G1 稳姿双臂指挥（不动腿、高刚度直立锁腰）">
+                                    <input type="checkbox" id="airharp-robot-toggle" onchange="AirHarp.setRobotLink(this.checked)" style="accent-color:#22d3ee">
+                                    <span style="color:#e2e8f0">联动 G1 双臂指挥</span>
+                                </label>
+                                <span id="airharp-robot-status" style="color:#38bdf8">未联动（仅大屏+音效）</span>
+                            </div>
+                        </div>
+
+                        <div style="position:relative;width:100%">
+                            <canvas id="airharp-canvas" style="display:block;width:100%;height:460px;cursor:crosshair"></canvas>
+                        </div>
+
+                        <div class="flex items-center justify-between flex-wrap gap-3 px-4 py-2 text-xs" style="background:rgba(8,15,32,.95);border-top:1px solid rgba(56,189,248,.16);color:#94a3b8">
+                            <span>来源：<b id="airharp-hud-src" style="color:#e2e8f0">待机</b></span>
+                            <span>锁定目标：<b id="airharp-hud-lock" style="color:#22d3ee">未检测到目标</b></span>
+                            <span>当前音符：<b id="airharp-hud-note" style="color:#c084fc">—</b></span>
+                            <span>安全提示：G1 双臂联动仅在站立态（200/500/501/801/802）生效，全程零下肢指令</span>
+                        </div>
+                    </div>
+                </section>
+
                 <!-- 视图 5：离线演示 -->
                 <section id="tab-demo" class="hidden space-y-6">
                     <div>
@@ -1084,7 +2151,7 @@
                         <div class="border-t border-slate-100 pt-6 space-y-2">
                             <h4 class="text-sm font-semibold text-slate-800">这套替身是给「时迁主程序」用的</h4>
                             <p class="text-xs text-slate-500 leading-relaxed">
-                                打开开关会拉起 <code>mock_robot_server.py</code>（5002），主程序下发的 A–H 姿势会打印在日志里，
+                                打开开关会拉起 <code>mock_robot_server.py</code>（8080），主程序下发的 A–H 姿势会打印在日志里，
                                 方便没有机器人时把出票、核销、播报整条流程走通。真机上线后关掉即可。
                             </p>
                         </div>
@@ -1100,7 +2167,7 @@
 
                     <form id="settings-form" onsubmit="saveConfig(event)" class="space-y-6">
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
-                            <h3 class="text-base font-semibold text-slate-900">分区 A：连接与端口</h3>
+                            <h3 class="text-base font-semibold text-slate-900">连接与端口</h3>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
                                     <label class="block text-xs font-medium text-slate-600 mb-1">G1 机器人地址</label>
@@ -1122,7 +2189,7 @@
                         </div>
 
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
-                            <h3 class="text-base font-semibold text-slate-900">分区 B：密钥与大模型</h3>
+                            <h3 class="text-base font-semibold text-slate-900">密钥与大模型</h3>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
                                     <label class="block text-xs font-medium text-slate-600 mb-1">大模型接口地址 (API URL)</label>
@@ -1144,7 +2211,7 @@
                         </div>
 
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
-                            <h3 class="text-base font-semibold text-slate-900">分区 C：行为与音频参数</h3>
+                            <h3 class="text-base font-semibold text-slate-900">行为与音频参数</h3>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                                 <div>
                                     <label class="block text-xs font-medium text-slate-600 mb-1">动作冷却秒数</label>
@@ -1162,15 +2229,15 @@
                         </div>
 
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
-                            <h3 class="text-base font-semibold text-slate-900">分区 D：桥接环境 (Bridge Python)</h3>
+                            <h3 class="text-base font-semibold text-slate-900">桥接环境 (Bridge Python)</h3>
                             <div class="space-y-3">
                                 <div>
                                     <label class="block text-xs font-medium text-slate-600 mb-1">Bridge Python (conda g1 python.exe)</label>
                                     <div class="flex space-x-2">
                                         <input type="text" name="sensor_python" placeholder="留空自动探测，例如 C:\Users\你的用户名\miniconda3\envs\g1\python.exe" class="flex-1 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-indigo-500">
-                                        <button type="button" onclick="detectBridgePython()" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-medium shrink-0">检测</button>
+                                        <button type="button" onclick="detectBridgePython()" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-medium shrink-0">检测路径</button>
                                     </div>
-                                    <p class="text-xs text-slate-400 mt-1">用于启动传感器桥、动作桥和视觉桥（需已安装 unitree_sdk2py / cyclonedds / numpy）。修改路径后请先点击「保存全部配置」，再点「检测」。</p>
+                                    <p class="text-xs text-slate-400 mt-1">用于启动传感器桥、动作桥和视觉桥（需已安装 unitree_sdk2py / cyclonedds / numpy）。修改路径后请先点击「保存全部配置」，再点「检测路径」。</p>
                                 </div>
                                 <div id="sensor-python-detect-result" class="hidden rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1.5"></div>
                             </div>
@@ -1178,7 +2245,7 @@
 
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
                             <div class="flex items-center justify-between">
-                                <h3 class="text-base font-semibold text-slate-900">分区 E：虚拟形象与开机画面</h3>
+                                <h3 class="text-base font-semibold text-slate-900">虚拟形象与开机画面</h3>
                                 <button type="button" onclick="replayBootSplash()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">预览开机动画</button>
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1214,10 +2281,10 @@
                         <div class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
                             <div class="flex items-center justify-between">
                                 <div>
-                                    <h3 class="text-base font-semibold text-slate-900">分区 F：Promise 主控台跨端桥接与远程安全</h3>
+                                    <h3 class="text-base font-semibold text-slate-900">Promise 跨端桥接与远程安全</h3>
                                     <p class="text-xs text-slate-400 mt-0.5">支持本机回环 (:7100) 或 Tailscale 异地组网 (100.x.x.x:7100) 双向联动，密钥仅从系统环境变量读取，绝不写入 config.yaml。</p>
                                 </div>
-                                <button type="button" onclick="checkPromiseNow()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium shrink-0">测试 Promise 连通</button>
+                                <button type="button" onclick="checkPromiseNow()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium shrink-0">检测 Promise 连通</button>
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
@@ -1257,7 +2324,7 @@
                         </div>
 
                         <div class="flex justify-end space-x-3">
-                            <button type="button" onclick="rollbackConfig()" class="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-medium">回滚上次配置</button>
+                            <button type="button" onclick="rollbackConfig()" class="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-medium" title="恢复到最近一次备份的配置">恢复上次配置</button>
                             <button type="submit" class="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-medium shadow-sm shadow-indigo-200">保存全部配置</button>
                         </div>
                     </form>
@@ -1269,5 +2336,6 @@
 
     <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col space-y-2"></div>
     <script src="/static/app.js"></script>
+    <script src="/static/airharp.js"></script>
 </body>
 </html>

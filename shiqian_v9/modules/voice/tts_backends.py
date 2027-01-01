@@ -21,7 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import glob
 import os
+import shutil
+import subprocess
 import threading
 import time
 
@@ -31,6 +34,25 @@ try:
 except Exception:
     edge_tts = None
     _EDGE_OK = False
+
+
+def _find_edge_tts_cli() -> str:
+    p = shutil.which("edge-tts")
+    if p:
+        return p
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+    if local_app:
+        cands = sorted(
+            glob.glob(os.path.join(local_app, "Programs", "Python", "Python*", "Scripts", "edge-tts.exe")),
+            reverse=True,
+        )
+        for c in cands:
+            if os.path.isfile(c):
+                return c
+    return ""
+
+
+_EDGE_CLI = _find_edge_tts_cli()
 
 try:
     import pyttsx3
@@ -84,12 +106,14 @@ class EdgeTtsBackend(TtsBackend):
         self.last_error = ""
 
     def available(self) -> bool:
-        return _EDGE_OK
+        return _EDGE_OK or bool(_EDGE_CLI or _find_edge_tts_cli())
 
     def note(self) -> str:
-        if not _EDGE_OK:
-            return "未安装 edge-tts"
-        return f"就绪（{self.voice}，超时 {self.timeout:.1f}s）"
+        if _EDGE_OK:
+            return f"就绪（{self.voice}，超时 {self.timeout:.1f}s）"
+        if _EDGE_CLI or _find_edge_tts_cli():
+            return f"就绪（CLI {self.voice}，超时 {self.timeout:.1f}s）"
+        return "未安装 edge-tts"
 
     async def _run(self, text: str, out_path: str) -> None:
         communicate = edge_tts.Communicate(text, self.voice, rate=self.rate)
@@ -108,9 +132,22 @@ class EdgeTtsBackend(TtsBackend):
         if not self.available():
             return False
         try:
-            asyncio.run(self._run(text, out_path))
-            return True
-        except asyncio.TimeoutError:
+            if _EDGE_OK:
+                asyncio.run(self._run(text, out_path))
+                return os.path.exists(out_path) and os.path.getsize(out_path) >= 512
+            exe = _EDGE_CLI or _find_edge_tts_cli()
+            if not exe:
+                return False
+            r = subprocess.run(
+                [exe, "--voice", self.voice, f"--rate={self.rate}",
+                 "--text", text, "--write-media", out_path],
+                capture_output=True, text=True, timeout=max(4.0, self.timeout),
+            )
+            if r.returncode != 0:
+                self.last_error = f"cli_rc_{r.returncode}"
+                return False
+            return os.path.exists(out_path) and os.path.getsize(out_path) >= 512
+        except (asyncio.TimeoutError, subprocess.TimeoutExpired):
             self.last_error = "timeout"
             return False
         except Exception as e:

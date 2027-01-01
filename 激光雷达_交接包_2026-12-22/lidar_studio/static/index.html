@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>LiDAR Studio · MID-360</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ======================= 顶栏 ======================= -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="13" class="ring r1"/>
+          <circle cx="16" cy="16" r="8"  class="ring r2"/>
+          <circle cx="16" cy="16" r="2.6" class="dot"/>
+          <path d="M16 3v26M3 16h26" class="cross"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>LiDAR&nbsp;Studio</h1>
+        <span class="sub">MID-360 · 实时测绘与避障工作站</span>
+      </div>
+    </div>
+
+    <div class="topbar-mid">
+      <div class="chip" id="chip-dev">
+        <i class="led"></i><span id="dev-state">连接中</span>
+      </div>
+      <div class="chip"><b id="stat-ptr">–</b><span>点/秒</span></div>
+      <div class="chip"><b id="stat-fps">–</b><span>帧/秒</span></div>
+      <div class="chip"><b id="stat-lat">–</b><span>ms 延迟</span></div>
+      <div class="chip"><b id="stat-temp">–</b><span>℃</span></div>
+    </div>
+
+    <div class="topbar-right">
+      <button class="btn ghost" id="btn-start" title="启动雷达">启动雷达</button>
+      <button class="btn danger" id="btn-stop" title="停止并转待机">停止</button>
+    </div>
+  </header>
+
+  <!-- ======================= 主区 ======================= -->
+  <main class="main">
+
+    <!-- 左：设备信息 -->
+    <aside class="panel side-left">
+      <div class="panel-head">
+        <span class="ph-title">设备</span>
+        <span class="badge" id="badge-mode">–</span>
+      </div>
+      <dl class="kv" id="dev-kv">
+        <dt>型号</dt><dd id="k-model">–</dd>
+        <dt>序列号</dt><dd id="k-sn">–</dd>
+        <dt>固件</dt><dd id="k-fw">–</dd>
+        <dt>MAC</dt><dd id="k-mac">–</dd>
+        <dt>IP</dt><dd id="k-ip">–</dd>
+        <dt>状态</dt><dd id="k-ws">–</dd>
+        <dt>内核温度</dt><dd id="k-temp">–</dd>
+        <dt>点速率</dt><dd id="k-ptr">–</dd>
+        <dt>当前帧点数</dt><dd id="k-fp">–</dd>
+        <dt>运行时长</dt><dd id="k-up">–</dd>
+      </dl>
+
+      <div class="panel-head mt">
+        <span class="ph-title">机器人实时识别</span>
+        <span class="badge" id="badge-detect">等待</span>
+      </div>
+      <p class="hint" id="detect-verdict" style="margin:4px 0 8px;color:#e6edf5;font-weight:600">
+        等待点云接入…
+      </p>
+      <div id="detect-list" style="max-height:170px;overflow:auto;font-size:11.5px;line-height:1.5;margin-bottom:8px"></div>
+
+      <div class="panel-head mt">
+        <span class="ph-title">避障评估</span>
+        <span class="badge" id="badge-danger">–</span>
+      </div>
+      <div class="danger-big">
+        <div class="danger-val"><span id="obs-nearest">–</span><small>m</small></div>
+        <div class="danger-lbl">最近障碍 <span id="obs-angle">–</span></div>
+      </div>
+      <div class="sector-list" id="sector-list"></div>
+      <p class="hint">
+        仅描述几何事实，不产生运动指令。对外契约见
+        <code>/api/v1/obstacles</code>
+      </p>
+    </aside>
+
+    <!-- 中：视图 -->
+    <section class="stage">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-view="map">黑白机器探测图</button>
+        <button class="tab" data-view="radar">避障环</button>
+        <button class="tab" data-view="cloud">点云 3D</button>
+        <div class="tabs-spacer"></div>
+        <div class="view-opts hidden" id="opts-cloud">
+          <label class="sw"><input type="checkbox" id="opt-accum" />累积</label>
+          <label class="sw"><input type="checkbox" id="opt-color" checked />按高度着色</label>
+          <label class="sel">距离
+            <select id="opt-range">
+              <option value="0">全部</option>
+              <option value="10">10 m</option>
+              <option value="20" selected>20 m</option>
+              <option value="40">40 m</option>
+            </select>
+          </label>
+        </div>
+        <div class="view-opts" id="opts-map">
+          <label class="sel">栅格
+            <select id="opt-grid">
+              <option value="5" selected>5 cm</option>
+              <option value="10">10 cm</option>
+              <option value="20">20 cm</option>
+            </select>
+          </label>
+          <label class="sw"><input type="checkbox" id="opt-bw" checked />黑白机器视角</label>
+          <label class="sw"><input type="checkbox" id="opt-boxes" checked />标出识别目标</label>
+          <label class="sw"><input type="checkbox" id="opt-free" checked />显示白空闲</label>
+        </div>
+        <div class="view-opts hidden" id="opts-radar">
+          <label class="sel">扇区
+            <select id="opt-sectors">
+              <option value="8">8</option>
+              <option value="12" selected>12</option>
+              <option value="16">16</option>
+              <option value="24">24</option>
+            </select>
+          </label>
+          <label class="sel">量程
+            <select id="opt-obstrange">
+              <option value="3">3 m</option>
+              <option value="6" selected>6 m</option>
+              <option value="10">10 m</option>
+            </select>
+          </label>
+        </div>
+      </nav>
+
+      <div class="canvas-wrap">
+        <canvas id="view3d" class="hidden"></canvas>
+        <canvas id="view2d"></canvas>
+        <div class="crosshair-hint" id="hint3d" style="display:none">
+          左键拖拽旋转 · 滚轮缩放 · 右键平移
+        </div>
+        <div class="empty-veil" id="veil">
+          <div class="veil-box">
+            <div class="veil-ring"></div>
+            <p>等待点云…</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="statusbar">
+        <span id="sb-frame">帧 –</span>
+        <span id="sb-points">点数 –</span>
+        <span id="sb-accum">累积 –</span>
+        <span id="sb-grid">栅格 –</span>
+        <span class="sb-right" id="sb-err"></span>
+      </div>
+    </section>
+
+    <!-- 右：测绘与导出 -->
+    <aside class="panel side-right">
+      <div class="panel-head">
+        <span class="ph-title">测绘</span>
+        <span class="badge" id="badge-map">–</span>
+      </div>
+      <div class="metrics">
+        <div class="metric">
+          <b id="m-accum">0</b><span>累积点</span>
+        </div>
+        <div class="metric">
+          <b id="m-frames">0</b><span>已融合帧</span>
+        </div>
+        <div class="metric">
+          <b id="m-occ">0</b><span>占据格</span>
+        </div>
+        <div class="metric">
+          <b id="m-ext">–</b><span>范围 m</span>
+        </div>
+      </div>
+
+      <div class="panel-head mt">
+        <span class="ph-title">位姿</span>
+        <span class="badge" id="badge-pose">static</span>
+      </div>
+      <div class="pose-row">
+        <label>X<input type="number" id="pose-x" value="0" step="0.1" /></label>
+        <label>Y<input type="number" id="pose-y" value="0" step="0.1" /></label>
+        <label>Yaw°<input type="number" id="pose-yaw" value="0" step="5" /></label>
+      </div>
+      <div class="btn-row">
+        <button class="btn small" id="btn-pose">注入位姿</button>
+        <button class="btn small ghost" id="btn-pose-reset">清零</button>
+      </div>
+      <p class="hint">
+        外部 SLAM / ICP 可按 1–10 Hz POST <code>/api/v1/pose</code>，
+        测绘会自动按位姿拼图。
+      </p>
+
+      <div class="panel-head mt">
+        <span class="ph-title">导出</span>
+      </div>
+      <div class="btn-grid">
+        <button class="btn small" id="btn-export-map">地图 PGM+YAML</button>
+        <button class="btn small" data-dl="/api/export.pcd">点云 PCD</button>
+        <button class="btn small" data-dl="/api/export.ply">点云 PLY</button>
+      </div>
+      <label class="sw"><input type="checkbox" id="opt-autosave" checked />自动存档（成对 PGM+YAML）</label>
+      <p class="hint" id="autosave-info">自动存档 –</p>
+      <button class="btn small warn full" id="btn-reset">清空测绘数据</button>
+      <p class="hint" id="out-dir">导出目录 –</p>
+    </aside>
+  </main>
+
+  <!-- ======================= 底栏 ======================= -->
+  <footer class="bottombar">
+    <div class="api-hint">
+      <span class="lbl">机器感知契约</span>
+      <code>GET /api/v1/detections</code>
+      <code>GET /api/map_bw.png</code>
+      <code>GET /api/v1/obstacles</code>
+      <code>GET /api/v1/cloud</code>
+      <code>POST /api/v1/pose</code>
+    </div>
+    <div class="foot-right">
+      <span id="foot-schema">schema 1</span>
+      <span class="dot-sep">·</span>
+      <span id="foot-clock">--:--:--</span>
+    </div>
+  </footer>
+</div>
+
+<div class="toast-wrap" id="toasts"></div>
+
+<script src="/static/vendor/three.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

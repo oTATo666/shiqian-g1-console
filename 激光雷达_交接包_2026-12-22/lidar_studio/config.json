@@ -1,0 +1,28 @@
+{
+  "lidar_ip": "192.168.123.120",
+  "host_ip": "192.168.123.222",
+  "http_port": 8770,
+  "frame_sec": 0.1,
+  "auto_start": true,
+
+  "min_range": 0.15,
+  "max_range": 30.0,
+  "voxel": 0.05,
+  "max_points": 1200000,
+
+  "mapping": true,
+  "grid_res": 0.05,
+  "grid_size": 24.0,
+
+  "auto_save": true,
+  "auto_save_interval_s": 60,
+  "auto_save_keep": 20,
+
+  "sectors": 12,
+  "obst_max_range": 6.0,
+  "heights": [-1.0, 1.5],
+  "danger_near": 0.6,
+  "danger_mid": 1.2,
+  "danger_far": 2.5,
+  "install_yaw_deg": 0.0
+}

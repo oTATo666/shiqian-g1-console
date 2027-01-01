@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>G1 游戏控制台</title>
+<style>
+  :root{
+    --bg:#0b0f1a; --panel:#141b2d; --panel2:#1b2440; --line:#2a3557;
+    --txt:#e7ecff; --dim:#8b98bd; --accent:#4da3ff; --ok:#3ddc84;
+    --warn:#ffb648; --danger:#ff5470; --glow:0 0 18px rgba(77,163,255,.35);
+  }
+  *{box-sizing:border-box; margin:0; padding:0}
+  body{background:radial-gradient(circle at 20% 0%,#16203a 0%,#0b0f1a 55%);
+    color:var(--txt); font-family:"Segoe UI","Microsoft YaHei",sans-serif;
+    min-height:100vh; padding:18px; user-select:none}
+  .top{display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:14px}
+  .brand{font-size:20px; font-weight:800; letter-spacing:.5px}
+  .brand small{font-size:11px; color:var(--dim); font-weight:400; display:block}
+  .chip{padding:6px 12px; border-radius:20px; font-size:12px; font-weight:700;
+    background:var(--panel); border:1px solid var(--line)}
+  .chip.ok{color:var(--ok)} .chip.bad{color:var(--danger)} .chip.warn{color:var(--warn)}
+  .spacer{flex:1}
+  .btn{cursor:pointer; border:1px solid var(--line); background:var(--panel2);
+    color:var(--txt); border-radius:10px; padding:9px 16px; font-size:13px; font-weight:700;
+    transition:.12s; font-family:inherit}
+  .btn:hover{background:#26325a; border-color:var(--accent)}
+  .btn.arm{background:#12331f; border-color:var(--ok); color:var(--ok)}
+  .btn.armed{background:var(--ok); color:#06210f; border-color:var(--ok);
+    box-shadow:var(--glow)}
+  .btn.estop{background:#3a0d18; border-color:var(--danger); color:#ff8fa3;
+    font-size:15px; padding:9px 20px}
+  .btn.estop.on{background:var(--danger); color:#fff; animation:blink .6s infinite alternate}
+  @keyframes blink{to{opacity:.55}}
+
+  .grid{display:grid; grid-template-columns: 1.15fr 1fr 300px; gap:14px}
+  @media(max-width:1150px){.grid{grid-template-columns:1fr 1fr}.col-cam{grid-column:1/-1}}
+  .card{background:linear-gradient(160deg,var(--panel),#10162a);
+    border:1px solid var(--line); border-radius:16px; padding:16px}
+  .ttl{font-size:12px; color:var(--dim); text-transform:uppercase;
+    letter-spacing:1.4px; margin-bottom:12px; font-weight:700}
+
+  /* 相机 */
+  .cam-wrap{position:relative; background:#05070d; border-radius:12px; overflow:hidden;
+    aspect-ratio:16/9; border:1px solid var(--line)}
+  .cam-wrap img{width:100%; height:100%; object-fit:cover; display:block}
+  .cam-ph{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    flex-direction:column; gap:8px; color:var(--dim); font-size:13px; text-align:center; padding:20px}
+  .cam-badge{position:absolute; top:10px; left:10px; background:rgba(0,0,0,.6);
+    padding:5px 10px; border-radius:8px; font-size:11px; font-weight:700; color:var(--ok)}
+  .cam-badge.off{color:var(--danger)}
+  .front-badge{position:absolute; bottom:10px; left:10px; background:rgba(0,0,0,.65);
+    padding:6px 12px; border-radius:8px; font-size:14px; font-weight:800}
+  .front-badge.safe{color:var(--ok)} .front-badge.warn{color:var(--warn)} .front-badge.danger{color:var(--danger)}
+  .mini{display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:12px}
+  .stat{background:var(--panel2); border-radius:10px; padding:9px; text-align:center}
+  .stat .v{font-size:18px; font-weight:800} .stat .l{font-size:10px; color:var(--dim); margin-top:2px}
+
+  /* 方向键 */
+  .dpad{display:grid; grid-template-columns:repeat(3,74px); grid-template-rows:repeat(3,58px);
+    gap:8px; justify-content:center; margin:6px auto 4px}
+  .key{background:linear-gradient(160deg,#202c4e,#151d34); border:1px solid #35436e;
+    border-radius:12px; display:flex; align-items:center; justify-content:center;
+    font-size:20px; font-weight:800; cursor:pointer; box-shadow:0 3px 0 #0a1020;
+    transition:.06s; color:#c9d6ff}
+  .key small{font-size:9px; color:var(--dim); display:block; font-weight:500}
+  .key:active,.key.down{transform:translateY(3px); box-shadow:0 0 0 #0a1020;
+    background:var(--accent); color:#04122a; border-color:#8fc7ff}
+  .key.k-w{grid-column:2; grid-row:1} .key.k-a{grid-column:1; grid-row:2}
+  .key.k-s{grid-column:2; grid-row:2} .key.k-d{grid-column:3; grid-row:2}
+  .key.k-q{grid-column:1; grid-row:3} .key.k-e{grid-column:3; grid-row:3}
+  .key.k-shift{grid-column:2; grid-row:3; font-size:12px}
+  .hint{font-size:11px; color:var(--dim); text-align:center; line-height:1.7; margin-top:8px}
+  .hint b{color:var(--txt)}
+  .movebar{padding:9px 12px; border-radius:9px; font-size:12px; font-weight:700;
+    margin-top:10px; text-align:center; border:1px solid var(--line)}
+  .movebar.go{background:#12331f; color:var(--ok); border-color:var(--ok)}
+  .movebar.no{background:#3a1420; color:#ff9fb1; border-color:#7a293c}
+
+  /* 模式 */
+  .modes{display:flex; flex-direction:column; gap:8px}
+  .mbtn{display:flex; align-items:center; gap:10px; text-align:left; padding:11px 13px;
+    border-radius:11px; border:1px solid var(--line); background:var(--panel2);
+    color:var(--txt); cursor:pointer; transition:.12s; font-family:inherit}
+  .mbtn:hover{border-color:var(--accent); background:#26325a}
+  .mbtn .ic{font-size:18px; width:24px; text-align:center}
+  .mbtn .tx b{display:block; font-size:13px} .mbtn .tx span{font-size:10px; color:var(--dim)}
+  .mbtn.danger{border-color:#6e2a3c; background:#2a121e}
+  .mbtn.danger .ic{color:var(--danger)} .mbtn.danger:hover{background:#3d1826}
+  .mbtn .fsm{margin-left:auto; font-size:10px; color:var(--dim); font-family:monospace}
+  .sep{font-size:10px; color:var(--dim); letter-spacing:1px; margin:6px 2px 2px;
+    border-top:1px dashed var(--line); padding-top:8px}
+  .logs{font-family:monospace; font-size:10.5px; color:var(--dim); line-height:1.65;
+    max-height:150px; overflow-y:auto; margin-top:10px}
+  .logs div{white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .warn-band{background:#3a1420; border:1px solid #7a293c; color:#ffb3c2;
+    padding:9px 12px; border-radius:10px; font-size:11px; margin-bottom:12px; line-height:1.5}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">G1 游戏控制台<small>直连 DDS · WASD 手柄 · 相机辅助</small></div>
+  <div class="chip" id="chipLink">连接中…</div>
+  <div class="chip" id="chipFsm">FSM —</div>
+  <div class="chip" id="chipBat">电量 —</div>
+  <div class="spacer"></div>
+  <button class="btn arm" id="btnArm">🔓 解锁控制</button>
+  <button class="btn" id="btnResetEstop" style="display:none">解除急停</button>
+  <button class="btn estop" id="btnEstop">⛔ 急停</button>
+</div>
+
+<div class="warn-band">
+  安全规则：默认上锁，离开页面/断线 0.6 秒自动停车。雷达不健康、前方障碍 &lt; 0.6m、电量低、倾角过大 → 一律拒绝移动。
+  站立时禁止阻尼/零力矩（会把机器人放倒）。
+</div>
+
+<div class="grid">
+  <!-- 相机 + 状态 -->
+  <div class="card col-cam">
+    <div class="ttl">机载相机 · 移动辅助画面</div>
+    <div class="cam-wrap">
+      <img id="cam" src="" alt="" style="display:none">
+      <div class="cam-ph" id="camPh">📷<span>等待相机画面…<br><small>需先启动【时迁主控台 → 传感器桥】</small></span></div>
+      <div class="cam-badge" id="camBadge">● LIVE</div>
+      <div class="front-badge safe" id="frontBadge">前方 — m</div>
+    </div>
+    <div class="mini">
+      <div class="stat"><div class="v" id="sPitch">—</div><div class="l">俯仰 °</div></div>
+      <div class="stat"><div class="v" id="sTilt">—</div><div class="l">倾角 °</div></div>
+      <div class="stat"><div class="v" id="sRad">—</div><div class="l">全向半径 m</div></div>
+      <div class="stat"><div class="v" id="sMode">—</div><div class="l">运控模式</div></div>
+    </div>
+  </div>
+
+  <!-- 手柄 -->
+  <div class="card">
+    <div class="ttl">方向手柄 · 键盘 WASD / QE 转向</div>
+    <div class="dpad">
+      <div class="key k-w" data-k="w">W<small>前进</small></div>
+      <div class="key k-a" data-k="a">A<small>左移</small></div>
+      <div class="key k-s" data-k="s">S<small>后退</small></div>
+      <div class="key k-d" data-k="d">D<small>右移</small></div>
+      <div class="key k-q" data-k="q">Q<small>左转</small></div>
+      <div class="key k-e" data-k="e">E<small>右转</small></div>
+      <div class="key k-shift" data-k="shift">SHIFT<small>加速</small></div>
+    </div>
+    <div class="hint">
+      <b>W/S</b> 前后　<b>A/D</b> 左右平移　<b>Q/E</b> 原地转向　<b>Shift</b> 加速（仍限速）<br>
+      <b>空格</b> 急停　松开任意键即停。速度硬上限 0.25 m/s。
+    </div>
+    <div class="movebar no" id="moveBar">未就绪</div>
+    <div id="hint" style="display:none; margin-top:8px; padding:8px 10px; border-radius:8px;
+      background:#1b2440; border:1px solid #2a3557; color:#ffd88a; font-size:11px; line-height:1.5"></div>
+  </div>
+
+  <!-- 模式 -->
+  <div class="card">
+    <div class="ttl">模式切换</div>
+    <div class="modes">
+      <button class="mbtn" data-mode="ai"><span class="ic">🧠</span><span class="tx"><b>AI 运控模式</b><span>把腿交回机器人平衡（先做这个）</span></span><span class="fsm">ai</span></button>
+      <button class="mbtn" data-mode="stand_ready"><span class="ic">🧍</span><span class="tx"><b>准备状态</b><span>平衡站立，不卸力</span></span><span class="fsm">500</span></button>
+      <button class="mbtn" data-mode="walk"><span class="ic">🚶</span><span class="tx"><b>走跑模式</b><span>开启后 WASD 生效</span></span><span class="fsm">501</span></button>
+      <button class="mbtn" data-mode="standup" data-confirm="1"><span class="ic">⬆️</span><span class="tx"><b>起身（躺/坐→站）</b><span>仅在真躺/真坐时可用</span></span><span class="fsm">702/706</span></button>
+      <button class="mbtn" data-mode="sit" data-confirm="1"><span class="ic">🪑</span><span class="tx"><b>坐下</b><span>SetFsmId(3)</span></span><span class="fsm">3</span></button>
+      <div class="sep">⚠ 危险模式 · 仅非直立可用 · 二次确认</div>
+      <button class="mbtn danger" data-mode="damp" data-confirm="1"><span class="ic">🌊</span><span class="tx"><b>阻尼模式</b><span>站姿下发=放倒，已拦截</span></span><span class="fsm">1</span></button>
+      <button class="mbtn danger" data-mode="zero" data-confirm="1"><span class="ic">⚡</span><span class="tx"><b>零力矩模式</b><span>机器人立即瘫软</span></span><span class="fsm">0</span></button>
+    </div>
+    <div class="logs" id="logs"></div>
+  </div>
+</div>
+
+<script>
+const API = "";
+const keys = {w:false,a:false,s:false,d:false,q:false,e:false,shift:false};
+let armed = false, estop = false;
+
+function post(path, body){
+  return fetch(API+path, {method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body||{})}).then(r=>r.json());
+}
+function setChip(id, txt, cls){
+  const el=document.getElementById(id); el.textContent=txt;
+  el.className="chip "+(cls||"");
+}
+
+// ---- 键盘 ----
+const map = {w:"w",a:"a",s:"s",d:"d",q:"q",e:"e",Shift:"shift"};
+function setKey(k, down){
+  if(!k) return;
+  keys[k]=down;
+  document.querySelectorAll(`.key[data-k="${k}"]`).forEach(e=>e.classList.toggle("down",down));
+}
+document.addEventListener("keydown", e=>{
+  if(e.key===" "){ e.preventDefault(); doEstop(); return; }
+  const k=map[e.key] || (e.key.length===1? e.key.toLowerCase():null);
+  if(k in keys){ e.preventDefault(); setKey(k,true); }
+});
+document.addEventListener("keyup", e=>{
+  const k=map[e.key] || (e.key.length===1? e.key.toLowerCase():null);
+  if(k in keys){ e.preventDefault(); setKey(k,false); }
+});
+document.querySelectorAll(".key").forEach(el=>{
+  const k=el.dataset.k;
+  const on=e=>{e.preventDefault(); setKey(k,true)};
+  const off=e=>{e.preventDefault(); setKey(k,false)};
+  el.addEventListener("mousedown",on); el.addEventListener("mouseup",off);
+  el.addEventListener("mouseleave",off);
+  el.addEventListener("touchstart",on,{passive:false}); el.addEventListener("touchend",off);
+});
+
+// ---- 心跳（带按键状态）----
+setInterval(()=>{
+  post("/heartbeat",{keys}).catch(()=>{});
+}, 180);
+// 关页/失焦：松开所有键 + 心跳仍发（安全靠后端超时）
+window.addEventListener("blur",()=>{ for(const k in keys) setKey(k,false); });
+
+// ---- 控制按钮 ----
+const btnArm=document.getElementById("btnArm");
+btnArm.onclick=()=>{
+  if(!armed){
+    post("/arm",{on:true}).then(r=>{ armed=true; btnArm.textContent="🔒 上锁停车";
+      btnArm.className="btn armed"; });
+  }else{
+    post("/arm",{on:false}).then(r=>{ armed=false; btnArm.textContent="🔓 解锁控制";
+      btnArm.className="btn arm"; for(const k in keys) setKey(k,false); });
+  }
+};
+document.getElementById("btnEstop").onclick=doEstop;
+function doEstop(){
+  post("/estop",{}).then(()=>{
+    estop=true; const b=document.getElementById("btnEstop"); b.classList.add("on");
+    document.getElementById("btnResetEstop").style.display="";
+    for(const k in keys) setKey(k,false);
+  });
+}
+document.getElementById("btnResetEstop").onclick=()=>post("/reset_estop",{}).then(()=>{
+  estop=false; document.getElementById("btnEstop").classList.remove("on");
+  document.getElementById("btnResetEstop").style.display="none";
+});
+
+document.querySelectorAll(".mbtn").forEach(btn=>{
+  btn.onclick=()=>{
+    const mode=btn.dataset.mode;
+    if(!armed && mode!=="ai"){
+      alert("请先点右上角【解锁控制】"); return;
+    }
+    const need=btn.dataset.confirm==="1";
+    const warn={
+      damp:"⚠ 阻尼模式：机器人会失去支撑。站姿下会被安全系统拒绝；仅确认它躺下/坐稳后才放行。确定继续？",
+      zero:"⚠ 零力矩模式：机器人会立即瘫软。站姿下会被安全系统拒绝。确定继续？",
+      standup:"起身会启动腿部电机，请确认周围无人、人在旁边监护。确定起身？",
+      sit:"将执行坐下动作，确认周围安全。确定？"
+    }[mode];
+    if(need && warn && !confirm(warn)) return;
+    post("/mode",{mode, confirm:need}).then(r=>{
+      if(!r.ok) alert("未执行："+r.msg);
+    });
+  };
+});
+
+// ---- 状态刷新 ----
+const cam=document.getElementById("cam"), camPh=document.getElementById("camPh"), camBadge=document.getElementById("camBadge");
+let camOk=false, lastCamTry=0;
+function camFail(){
+  camOk=false; cam.style.display="none"; camPh.style.display="flex";
+  camPh.querySelector("span").innerHTML="📷 无相机画面<br><small>请先启动【时迁主控台 → 传感器桥】(5011)<br>再刷新本页；无桥时无雷达→无法移动</small>";
+  camBadge.textContent="● 离线"; camBadge.classList.add("off");
+}
+function tryCam(){
+  if(camOk) return;                       // 已成功就不重复加载
+  if(Date.now()-lastCamTry<3000) return;  // 失败后 3s 再试
+  lastCamTry=Date.now();
+  cam.onerror=camFail;
+  cam.onload=()=>{ camOk=true; cam.style.display="block"; camPh.style.display="none";
+    camBadge.textContent="● LIVE"; camBadge.classList.remove("off"); };
+  cam.src="/frame.jpg?t="+Date.now();
+  cam.style.display="block"; camPh.style.display="none";
+}
+setInterval(()=>{
+  fetch(API+"/state").then(r=>r.json()).then(s=>{
+    const conn=document.getElementById("chipLink");
+    conn.textContent=s.connected? "DDS 已连接":"DDS 断开"; conn.className="chip "+(s.connected?"ok":"bad");
+    setChip("chipFsm",`FSM ${s.fsm} · ${s.fsm_name}`, s.fsm in {0:1,1:1}?"warn":"");
+    const bat=document.getElementById("chipBat");
+    bat.textContent=`电量 ${s.soc??"—"}%`; bat.className="chip "+(s.soc!=null&&s.soc<15?"bad":"ok");
+    document.getElementById("sPitch").textContent=s.pitch;
+    document.getElementById("sTilt").textContent=s.tilt;
+    document.getElementById("sRad").textContent=s.min_radius??"—";
+    document.getElementById("sMode").textContent=s.mode_name||"—";
+
+    const fb=document.getElementById("frontBadge");
+    const f=s.front;
+    fb.textContent = f==null? "雷达 — m" : `前方 ${f.toFixed(2)} m`;
+    fb.className="front-badge "+(f==null||f>=99?"danger":f<0.6?"danger":f<1.2?"warn":"safe");
+
+    const mb=document.getElementById("moveBar");
+    const hint=document.getElementById("hint");
+    if(s.hint){ hint.textContent="💡 "+s.hint; hint.style.display="block"; }
+    else { hint.style.display="none"; }
+    if(!s.safety.armed){ mb.textContent="🔒 未解锁 — 点【解锁控制】"; mb.className="movebar no"; }
+    else if(s.safety.estop){ mb.textContent="⛔ 急停锁存 — 请先解除"; mb.className="movebar no"; }
+    else if(!s.move_ready){ mb.textContent="⛔ "+s.move_block; mb.className="movebar no"; }
+    else if(s.moving){ mb.textContent="▶ 移动中…（松开键即停）"; mb.className="movebar go"; }
+    else { mb.textContent="✓ 就绪 — 按 WASD 移动"; mb.className="movebar go"; }
+
+    const lg=document.getElementById("logs");
+    lg.innerHTML=(s.logs||[]).slice().reverse().map(x=>`<div>${x}</div>`).join("");
+    if(s.bridge_alive) tryCam(); else camFail();
+  }).catch(()=>{});
+}, 400);
+</script>
+</body>
+</html>

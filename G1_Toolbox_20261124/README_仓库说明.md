@@ -44,4 +44,4 @@ python -m pip install -r Env\requirements_bridge.txt
 
 `Env/check_env.py` 可做环境自检，`Env/pip_install.py` 支持 `--mirror` / `--proxy`。
 
-> 部分早期脚本里仍保留打包机器的示例路径（如 `D:\DATAWORK\G1`、`C:\Users\33823\...`），换机器时按自己的路径改一下；主入口 bat 已优先使用包内相对路径。
+> 部分早期脚本里仍保留打包机器的示例路径（如 `D:\DATAWORK\G1`、`C:\Users\<user>\...`），换机器时按自己的路径改一下；主入口 bat 已优先使用包内相对路径。

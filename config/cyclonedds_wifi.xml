@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  G1 Wi-Fi 桥接专用 CycloneDDS 配置（可选）
+  用法：设环境变量 G1_DDS_LINK_MODE=wifi，或检测到本机绑定在 Wi-Fi 网卡时自动启用；
+       也可设 G1_DDS_CFG=本文件绝对路径强制使用。
+  占位符 {{IFACE_ADDR}} 会被启动时检测到的本机地址（默认 192.168.123.222）替换。
+  无线场景禁组播 + 单播 Peers，避免家用/便携路由器过滤 UDP 组播导致收不到 rt/lowstate。
+-->
+<CycloneDDS xmlns="https://cdds.io/config"
+            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
+  <Domain id="any">
+    <General>
+      <!-- 绑定到本机连 G1 的 Wi-Fi 网卡地址 -->
+      <NetworkInterfaceAddress>{{IFACE_ADDR}}</NetworkInterfaceAddress>
+      <Interfaces>
+        <NetworkInterface address="{{IFACE_ADDR}}" priority="default" multicast="default"/>
+      </Interfaces>
+      <!-- Wi-Fi 对 UDP 组播限速/丢包严重：关闭组播，仅靠单播 Peers 发现 -->
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <Peers>
+        <Peer address="192.168.123.161"/>
+        <Peer address="192.168.123.164"/>
+      </Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

@@ -1,0 +1,892 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>G1 本地可视化画线巡逻与平衡步态控制台</title>
+<style>
+  :root{
+    --bg:#0d1117; --card:#161c24; --panel:#111720; --line:#273242; --txt:#e6edf5;
+    --dim:#8b9bb0; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --acc:#38bdf8;
+    --purple:#a78bfa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:13.5px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  header{padding:10px 16px;border-bottom:1px solid var(--line);background:#121821;
+         display:flex;align-items:center;gap:10px;flex-wrap:wrap;position:sticky;top:0;z-index:20}
+  h1{font-size:15px;margin:0;font-weight:700;letter-spacing:.3px;white-space:nowrap}
+  .spacer{flex:1}
+  .badge{font-size:12px;padding:3px 9px;border-radius:12px;background:#1f2a38;color:var(--dim);
+         border:1px solid var(--line);white-space:nowrap}
+  .badge.live{background:#3a1417;color:#ff9494;border-color:#7f1d1d}
+  .badge.dry{background:#33260b;color:#fcd34d;border-color:#78350f}
+  .badge.ok{background:#0f2f1e;color:#4ade80;border-color:#166534}
+  .badge.bad{background:#3a1417;color:#fca5a5;border-color:#991b1b}
+
+  .voice-btn{font-weight:700;border-radius:16px;padding:5px 13px;font-size:12.5px}
+  .voice-btn.muted{background:#1e293b;color:#94a3b8;border:1px solid #475569}
+  .voice-btn.on{background:#14532d;color:#86efac;border:1px solid #22c55e}
+
+  .grid-main{display:grid;grid-template-columns:minmax(500px,1.45fr) minmax(380px,1fr);
+             gap:12px;padding:12px;align-items:start}
+  @media(max-width:1100px){.grid-main{grid-template-columns:1fr}}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;
+        margin-bottom:12px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;
+             margin-bottom:9px;flex-wrap:wrap}
+  .card h2{font-size:12.5px;margin:0;color:var(--dim);font-weight:700;letter-spacing:.6px;
+           text-transform:uppercase}
+
+  button,select,input{font-family:inherit;font-size:12.5px;color:var(--txt)}
+  button{background:#222e3d;border:1px solid #334155;border-radius:7px;padding:6px 11px;
+         cursor:pointer;transition:.12s}
+  button:hover{background:#2d3c4f;border-color:#475569}
+  button:disabled{opacity:.38;cursor:not-allowed}
+  button.active{background:#0c4a6e;border-color:#38bdf8;color:#e0f2fe}
+  button.go{background:#166534;border-color:#22c55e}
+  button.go:hover{background:#15803d}
+  button.warn{background:#78350f;border-color:#f59e0b}
+  button.warn:hover{background:#92400e}
+  button.estop{background:#b91c1c;border:2px solid #f87171;color:#fff;font-weight:800;
+               font-size:14px;padding:9px 18px;letter-spacing:1px}
+  button.estop:hover{background:#dc2626}
+  button.sm{padding:3px 8px;font-size:11.5px}
+  select,input[type=text]{background:#0b1017;border:1px solid var(--line);border-radius:6px;
+                          padding:5px 8px}
+
+  .toolbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+  .map-wrap{position:relative;width:100%;aspect-ratio:1/1;max-height:640px;background:#070a0f;
+            border:1px solid var(--line);border-radius:8px;overflow:hidden;user-select:none}
+  canvas#mapCanvas,canvas#cloud3dCanvas{width:100%;height:100%;display:block;cursor:crosshair}
+  #cloud3dCanvas{display:none;cursor:grab}
+  #cloud3dCanvas:active{cursor:grabbing}
+  .map-overlay{position:absolute;left:8px;bottom:8px;background:rgba(13,17,23,.82);
+               border:1px solid var(--line);border-radius:6px;padding:4px 8px;
+               font-size:11.5px;color:#cbd5e1;pointer-events:none}
+
+  .cam-wrap{position:relative;width:100%;aspect-ratio:16/9;background:#070a0f;
+            border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  #camImg{width:100%;height:100%;object-fit:cover;display:block}
+  .cam-tag{position:absolute;top:7px;left:7px;background:rgba(13,17,23,.78);padding:2px 7px;
+           border-radius:5px;font-size:11px;color:#cbd5e1}
+
+  .kpi-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:9px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+  .kpi .lbl{font-size:11px;color:var(--dim)}
+  .kpi .val{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
+  .kpi.ok .val{color:var(--ok)}
+  .kpi.warn .val{color:var(--warn)}
+  .kpi.bad .val{color:var(--bad)}
+
+  .route-list{max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:7px;
+              background:var(--panel);padding:5px;margin-bottom:8px}
+  .route-item{display:flex;align-items:center;gap:6px;padding:5px 6px;border-radius:5px;
+              border-bottom:1px solid #1d2633}
+  .route-item:last-child{border-bottom:none}
+  .route-item .rname{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .route-item .rmeta{font-size:11px;color:var(--dim)}
+
+  .ckpt-bar{background:#111a27;border:1px solid #1e3a5f;border-radius:7px;padding:7px 10px;
+            font-size:12px;margin-bottom:8px;color:#bae6fd}
+  .row{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+  pre#logBox{background:#090d13;border:1px solid var(--line);border-radius:7px;padding:8px 10px;
+             font:11.5px/1.55 ui-monospace,Consolas,monospace;color:#b8c7d9;max-height:175px;
+             overflow:auto;margin:0;white-space:pre-wrap}
+  .hint{font-size:11.5px;color:var(--dim);margin-top:5px}
+  details summary{cursor:pointer;color:var(--dim);font-size:12px;font-weight:600;margin-bottom:6px}
+  textarea{width:100%;background:#090d13;color:#cbd5e1;border:1px solid var(--line);
+           border-radius:7px;padding:7px;font:11.5px/1.5 ui-monospace,Consolas,monospace;
+           min-height:110px}
+</style>
+</head>
+<body>
+<header>
+  <h1>G1 本地可视化画线巡逻与平衡步态控制台</h1>
+  <span class="badge" id="modeBadge">未启动</span>
+  <span class="badge" id="fsmBadge">FSM —</span>
+  <span class="badge" id="patrolBadge">巡逻待命</span>
+  <select id="profileSel" onchange="switchProfile()" title="切换安全速度档位">
+    <option value="ultra_safe_test">首测保命档 (≤0.16m/s, 围栏1.5m)</option>
+    <option value="outdoor_test">室外练兵档 (≤0.20m/s, 围栏6.5m)</option>
+    <option value="indoor_demo">室内展示档 (≤0.18m/s, 围栏3.0m)</option>
+  </select>
+  <span class="spacer"></span>
+  <button id="voiceBtn" class="voice-btn muted" onclick="toggleVoice()">🔇 语音播报：已静音（默认）</button>
+  <button class="estop" onclick="doEstop()">⛔ 紧急停止</button>
+  <button onclick="doEstopRelease()">解除急停</button>
+</header>
+
+<div class="grid-main">
+  <!-- 左侧：2D / 3D 雷达拟合地图 + 鼠标画线/禁行区工具栏 -->
+  <div>
+    <div class="card">
+      <div class="card-head">
+        <h2>雷达拟合地图 · 滑鼠画线即走</h2>
+        <div class="row" style="margin:0">
+          <button id="btn2d" class="active sm" onclick="setView('2d')">2D 俯视栅格</button>
+          <button id="btn3d" class="sm" onclick="setView('3d')">3D 点云视图</button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button id="toolFree" class="active" onclick="setTool('free')">✏ 画虚拟线(自由)</button>
+        <button id="toolPoly" onclick="setTool('poly')">📍 逐点连线</button>
+        <button id="toolKeepout" onclick="setTool('keepout')">🚫 划禁行区</button>
+        <button onclick="clearDraft()">清除草稿</button>
+        <button class="go" onclick="saveDraftRoute()">💾 存为新路线</button>
+        <button onclick="walkDraft(true)">▶ 干跑草稿</button>
+        <button class="warn" onclick="walkDraft(false)">★ 真走草稿</button>
+        <button onclick="setHomeHere()">🏠 设当前为 HOME</button>
+        <button class="sm" onclick="clearKeepouts()">清禁行区</button>
+      </div>
+
+      <div class="map-wrap" id="mapWrap">
+        <canvas id="mapCanvas" width="680" height="680"></canvas>
+        <canvas id="cloud3dCanvas" width="680" height="680"></canvas>
+        <div class="map-overlay" id="mapInfo">就绪 · 黑白机器视角实时探测中（白=可通行 / 黑=障碍物 / 灰=未探测）</div>
+      </div>
+      <div class="ckpt-bar" id="detectBar" style="margin-top:8px;margin-bottom:4px">机器人实时识别：连接中…</div>
+      <div class="hint" id="draftHint">
+        操作提示：白=可走、黑=墙/障碍、红框=禁行区/近距停障目标、青线=手绘草稿、琥珀线=实时动态绕障规划、蓝箭=机器人位姿。
+      </div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>可展开：传统接待剧本编辑 / 小票测试 / 运行日志</summary>
+        <div class="row">
+          <button class="sm" onclick="loadScriptFromBox()">校验并载入剧本</button>
+          <button class="sm" onclick="apiPost('/api/reception/start')">找人态</button>
+          <button class="sm" onclick="apiPost('/api/reception/begin')">开始接待</button>
+          <button class="sm" onclick="apiPost('/api/reception/abort')">中止剧本</button>
+          <input type="text" id="ticketTxt" placeholder="访客信息（测试出票）" style="width:180px">
+          <button class="sm" onclick="issueTicket()">手动出票</button>
+        </div>
+        <textarea id="scriptBox"></textarea>
+      </details>
+      <h2 style="margin-top:6px">实时系统日志</h2>
+      <pre id="logBox">等待连接…</pre>
+    </div>
+  </div>
+
+  <!-- 右侧：实时影像流 + 仪表盘 + 1→2→3→4→5→6 巡逻队列与断点控制 -->
+  <div>
+    <!-- 右上：实时摄影机影像流 -->
+    <div class="card">
+      <div class="card-head">
+        <h2>实时摄影机影像流（5013 视觉桥）</h2>
+        <span class="badge" id="camBadge">连接中</span>
+      </div>
+      <div class="cam-wrap">
+        <img id="camImg" alt="等待 5013 视觉桥画面">
+        <div class="cam-tag" id="camMeta">5013 · CPU 线程受限保护中</div>
+      </div>
+    </div>
+
+    <!-- 右中：关键遥测仪表盘 + 系统启停 -->
+    <div class="card">
+      <div class="card-head">
+        <h2>仪表盘与精准平衡步态控制</h2>
+        <span class="badge" id="lockBadge">三锁: —</span>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi" id="kpiSoc"><div class="lbl">电池 SOC</div><div class="val" id="vSoc">—</div></div>
+        <div class="kpi" id="kpiFsm"><div class="lbl">固件 FSM</div><div class="val" id="vFsm">—</div></div>
+        <div class="kpi" id="kpiTilt"><div class="lbl">倾角</div><div class="val" id="vTilt">—</div></div>
+        <div class="kpi" id="kpiKnee"><div class="lbl">膝力矩</div><div class="val" id="vKnee">—</div></div>
+        <div class="kpi" id="kpiFront"><div class="lbl">前障/盲区</div><div class="val" id="vFront">—</div></div>
+        <div class="kpi" id="kpiLink"><div class="lbl">延迟/指令</div><div class="val" id="vLink">—</div></div>
+      </div>
+      <div class="row">
+        <button class="go" onclick="startNav(true)">干跑启动</button>
+        <button class="warn" onclick="startNav(false)">★ 真走启动</button>
+        <button onclick="doBringup()">起立锁 FSM 200</button>
+        <button onclick="apiPost('/api/stop')">停止移动</button>
+      </div>
+      <div class="hint" id="navDetail">状态：未启动（全程锁定 FSM 200 + BalanceMode=0 + 短时 SetVelocity + vy=0）</div>
+    </div>
+
+    <!-- 右下：路线库、1→2→3→4→5→6 巡逻队列与断点续跑 -->
+    <div class="card">
+      <div class="card-head">
+        <h2>1→2→3→4→5→6 巡逻队列与断点引擎</h2>
+        <select id="loopModeSel">
+          <option value="once">单次走完停稳待命</option>
+          <option value="loop_home">循环巡逻</option>
+        </select>
+      </div>
+
+      <div class="ckpt-bar" id="ckptBar">断点状态：无未完成断点</div>
+
+      <div class="route-list" id="routeList">
+        <div class="hint" style="padding:8px">暂无已存路线，请在左侧地图用滑鼠画线并点「存为新路线」。</div>
+      </div>
+
+      <div class="row">
+        <button class="go" onclick="startPatrol(true)">▶ 干跑预览（不动真机）</button>
+        <button class="warn" onclick="startPatrol(false)">★ 真走执行（二次确认）</button>
+      </div>
+      <div class="row">
+        <button onclick="pausePatrol()">⏸ 暂停并存断点</button>
+        <button class="go" id="btnResumeCkpt" onclick="resumePatrol(true)">↻ 从断点续跑(干跑)</button>
+        <button class="warn" id="btnResumeLive" onclick="resumePatrol(false)">↻ 断点真走</button>
+        <button onclick="returnHome()">🏠 一键返航 HOME</button>
+      </div>
+      <div class="hint">
+        可选站点接待动作（存路线时绑定）：停稳 1s → 转向对准 → 上肢/语音(受总开关)/小票 → 上肢复位 0.5s → 续行。
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+let S = {};
+let viewMode = "2d";
+let toolMode = "free"; // free | poly | keepout
+let draftPts = [];     // [[wx, wy], ...]
+let parsedDraft = [];  // 平滑后的预览点
+let isDrawing = false;
+let koStart = null;
+let koDrag = null;
+let mapImg = new Image();
+let mapLoaded = false;
+let liveDetections = null;
+let selectedQueue = []; // 按勾选顺序保存 route id
+let cloudPts = [];
+let yaw3d = 0.7, pitch3d = 0.55, zoom3d = 1.0, drag3d = null;
+
+async function apiGet(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  return await r.json();
+}
+async function apiPost(url, body = {}) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json();
+  if (d && d.msg) $("navDetail").textContent = (d.ok ? "✓ " : "✗ ") + d.msg;
+  pollState();
+  return d;
+}
+
+// ---------------- 视图与工具切换 ----------------
+function setView(m) {
+  viewMode = m;
+  $("btn2d").classList.toggle("active", m === "2d");
+  $("btn3d").classList.toggle("active", m === "3d");
+  $("mapCanvas").style.display = (m === "2d") ? "block" : "none";
+  $("cloud3dCanvas").style.display = (m === "3d") ? "block" : "none";
+  if (m === "3d") { pollCloud3D(); draw3D(); } else { draw2D(); }
+}
+
+function setTool(t) {
+  toolMode = t;
+  $("toolFree").classList.toggle("active", t === "free");
+  $("toolPoly").classList.toggle("active", t === "poly");
+  $("toolKeepout").classList.toggle("active", t === "keepout");
+  const tip = {
+    free: "自由画线：在 2D 地图上按住左键拖拽画出虚拟线",
+    poly: "逐点连线：在 2D 地图上依次单击添加航点",
+    keepout: "划禁行区：按住左键框选矩形禁行区（玻璃/展台）",
+  };
+  $("mapInfo").textContent = tip[t] || "";
+}
+
+function clearDraft() {
+  draftPts = [];
+  parsedDraft = [];
+  draw2D();
+}
+
+// ---------------- 坐标转换（2D Canvas ↔ 世界系） ----------------
+function mapMeta() {
+  const m = S.map_meta || { res: 0.05, nx: 281, ny: 281 };
+  return m;
+}
+function canvasToWorld(cx, cy) {
+  const cv = $("mapCanvas");
+  const m = mapMeta();
+  const ix = (cx / cv.width) * m.nx;
+  const iy = (cy / cv.height) * m.ny;
+  const wx = (ix - Math.floor(m.nx / 2) - 0.5) * m.res;
+  const wy = (iy - Math.floor(m.ny / 2) - 0.5) * m.res;
+  return [Number(wx.toFixed(3)), Number(wy.toFixed(3))];
+}
+function worldToCanvas(wx, wy) {
+  const cv = $("mapCanvas");
+  const m = mapMeta();
+  const ix = wx / m.res + Math.floor(m.nx / 2) + 0.5;
+  const iy = wy / m.res + Math.floor(m.ny / 2) + 0.5;
+  return [(ix / m.nx) * cv.width, (iy / m.ny) * cv.height];
+}
+function evToCanvas(cv, e) {
+  const rect = cv.getBoundingClientRect();
+  return [
+    (e.clientX - rect.left) * (cv.width / rect.width),
+    (e.clientY - rect.top) * (cv.height / rect.height),
+  ];
+}
+
+async function previewParseDraft() {
+  if (draftPts.length < 2) { parsedDraft = []; return; }
+  try {
+    const r = await apiPost("/api/routes/parse", { points: draftPts });
+    if (r.ok && r.waypoints) {
+      parsedDraft = r.waypoints;
+      $("draftHint").textContent =
+        `✓ 草稿解析通过：${r.wp_count} 个航点，总长 ${r.length_m} m` +
+        (r.warnings && r.warnings.length ? "（⚠ " + r.warnings.join("；") + "）" : "");
+    } else if (r.errors) {
+      parsedDraft = [];
+      $("draftHint").textContent = "⛔ 草稿不可通行：" + r.errors.join("；");
+    }
+  } catch (e) {}
+  draw2D();
+}
+
+// 绑定 2D 画布鼠标事件
+const cv2 = $("mapCanvas");
+cv2.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  const [cx, cy] = evToCanvas(cv2, e);
+  const wp = canvasToWorld(cx, cy);
+  if (toolMode === "free") {
+    isDrawing = true;
+    draftPts = [wp];
+    parsedDraft = [];
+    draw2D();
+  } else if (toolMode === "poly") {
+    draftPts.push(wp);
+    previewParseDraft();
+    draw2D();
+  } else if (toolMode === "keepout") {
+    koStart = wp;
+    koDrag = wp;
+    draw2D();
+  }
+});
+cv2.addEventListener("mousemove", (e) => {
+  const [cx, cy] = evToCanvas(cv2, e);
+  const wp = canvasToWorld(cx, cy);
+  if (isDrawing && toolMode === "free") {
+    const last = draftPts[draftPts.length - 1];
+    if (!last || Math.hypot(wp[0] - last[0], wp[1] - last[1]) >= 0.06) {
+      draftPts.push(wp);
+      draw2D();
+    }
+  } else if (koStart && toolMode === "keepout") {
+    koDrag = wp;
+    draw2D();
+  }
+});
+window.addEventListener("mouseup", async () => {
+  if (isDrawing && toolMode === "free") {
+    isDrawing = false;
+    await previewParseDraft();
+  }
+  if (koStart && koDrag && toolMode === "keepout") {
+    const a = koStart, b = koDrag;
+    koStart = null; koDrag = null;
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.15) {
+      await apiPost("/api/keepout", {
+        action: "add", type: "rect",
+        x0: a[0], y0: a[1], x1: b[0], y1: b[1],
+        name: "禁行区_" + ((S.keepouts || []).length + 1),
+      });
+    }
+    draw2D();
+  }
+});
+
+// ---------------- 2D 绘制 ----------------
+function draw2D() {
+  const cv = $("mapCanvas");
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#080c12";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+
+  if (mapLoaded) {
+    ctx.drawImage(mapImg, 0, 0, cv.width, cv.height);
+  } else {
+    // 网格参考线
+    ctx.strokeStyle = "#182230";
+    ctx.lineWidth = 1;
+    const step = cv.width / 14;
+    for (let i = 0; i <= 14; i++) {
+      ctx.beginPath(); ctx.moveTo(i * step, 0); ctx.lineTo(i * step, cv.height); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i * step); ctx.lineTo(cv.width, i * step); ctx.stroke();
+    }
+  }
+
+  // 电子围栏圆 + HOME 标记
+  const nav = S.nav || {};
+  const hp = nav.home_pose || [0, 0, 0];
+  const [hx, hy] = worldToCanvas(hp[0], hp[1]);
+  if (nav.geofence_m > 0) {
+    const m = mapMeta();
+    const rpx = (nav.geofence_m / m.res) * (cv.width / m.nx);
+    ctx.save();
+    ctx.strokeStyle = "rgba(245,158,11,0.55)";
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(hx, hy, rpx, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle = "#38bdf8";
+  ctx.beginPath(); ctx.arc(hx, hy, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.font = "11px sans-serif";
+  ctx.fillText("HOME", hx + 7, hy + 4);
+
+  // 禁行区
+  for (const z of (S.keepouts || [])) {
+    if (z.type === "rect") {
+      const [x0, y0] = worldToCanvas(z.x0, z.y0);
+      const [x1, y1] = worldToCanvas(z.x1, z.y1);
+      ctx.save();
+      ctx.fillStyle = "rgba(239,68,68,0.28)";
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      ctx.restore();
+    }
+  }
+  if (koStart && koDrag) {
+    const [x0, y0] = worldToCanvas(koStart[0], koStart[1]);
+    const [x1, y1] = worldToCanvas(koDrag[0], koDrag[1]);
+    ctx.strokeStyle = "#f87171";
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.setLineDash([]);
+  }
+
+  // 已存路线（1→2→3→4→5→6 彩色标号）
+  const palette = ["#22c55e", "#38bdf8", "#a78bfa", "#f472b6", "#facc15", "#fb923c"];
+  (S.routes || []).forEach((rt, idx) => {
+    const wps = rt.waypoints || [];
+    if (wps.length < 2) return;
+    const col = palette[idx % palette.length];
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = selectedQueue.includes(rt.id) ? 3 : 1.6;
+    ctx.beginPath();
+    wps.forEach((p, i) => {
+      const [px, py] = worldToCanvas(p[0], p[1]);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    const [sx, sy] = worldToCanvas(wps[0][0], wps[0][1]);
+    ctx.fillStyle = col;
+    ctx.font = "bold 11px sans-serif";
+    ctx.fillText(rt.name || rt.id, sx + 5, sy - 5);
+    ctx.restore();
+  });
+
+  // 实时规划/绕障轨迹
+  const path = nav.path || [];
+  if (path.length >= 2) {
+    ctx.save();
+    ctx.strokeStyle = nav.detour_active ? "#f59e0b" : "#4ade80";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([5, 3]);
+    ctx.beginPath();
+    path.forEach((p, i) => {
+      const [px, py] = worldToCanvas(p[0], p[1]);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 鼠标草稿线（青色）
+  const showDraft = parsedDraft.length >= 2 ? parsedDraft : draftPts;
+  if (showDraft.length >= 1) {
+    ctx.save();
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    showDraft.forEach((p, i) => {
+      const [px, py] = worldToCanvas(p[0], p[1]);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    showDraft.forEach((p, i) => {
+      const [px, py] = worldToCanvas(p[0], p[1]);
+      ctx.fillStyle = i === 0 ? "#22c55e" : (i === showDraft.length - 1 ? "#ef4444" : "#22d3ee");
+      ctx.beginPath(); ctx.arc(px, py, 3.5, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  // 叠加机器人实时识别目标框（红=停障 / 橙=警戒 / 蓝=追踪）
+  if (liveDetections && liveDetections.objects) {
+    for (const obj of liveDetections.objects) {
+      const [bx0, by0, bx1, by1] = obj.bbox || [0, 0, 0, 0];
+      const [p0x, p0y] = worldToCanvas(bx0, by0);
+      const [p1x, p1y] = worldToCanvas(bx1, by1);
+      const col = obj.threat === "STOP" ? "#ef4444" : (obj.threat === "CAUTION" ? "#f59e0b" : "#38bdf8");
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = obj.threat === "STOP" ? 2.5 : 1.5;
+      ctx.strokeRect(Math.min(p0x, p1x), Math.min(p0y, p1y), Math.max(8, Math.abs(p1x - p0x)), Math.max(8, Math.abs(p1y - p0y)));
+      ctx.fillStyle = col;
+      ctx.font = "bold 11px sans-serif";
+      ctx.fillText(`#${obj.id} ${obj.category_cn} ${obj.dist_m}m`, Math.min(p0x, p1x), Math.min(p0y, p1y) - 4);
+      ctx.restore();
+    }
+  }
+
+  // 机器人当前位姿与朝向箭头
+  if (nav.pose) {
+    const [rx, ry] = worldToCanvas(nav.pose[0], nav.pose[1]);
+    const rad = (nav.pose[2] || 0) * Math.PI / 180;
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(rad);
+    ctx.fillStyle = "#38bdf8";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(11, 0); ctx.lineTo(-7, -6); ctx.lineTo(-4, 0); ctx.lineTo(-7, 6);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// ---------------- 离线 3D 点云交互渲染 ----------------
+const cv3 = $("cloud3dCanvas");
+cv3.addEventListener("mousedown", (e) => { drag3d = [e.clientX, e.clientY]; });
+window.addEventListener("mousemove", (e) => {
+  if (!drag3d || viewMode !== "3d") return;
+  yaw3d += (e.clientX - drag3d[0]) * 0.008;
+  pitch3d = Math.max(0.1, Math.min(1.45, pitch3d + (e.clientY - drag3d[1]) * 0.008));
+  drag3d = [e.clientX, e.clientY];
+  draw3D();
+});
+window.addEventListener("mouseup", () => { drag3d = null; });
+cv3.addEventListener("wheel", (e) => {
+  if (viewMode !== "3d") return;
+  e.preventDefault();
+  zoom3d = Math.max(0.4, Math.min(3.5, zoom3d * (e.deltaY > 0 ? 0.92 : 1.08)));
+  draw3D();
+});
+
+function proj3D(x, y, z, w, h) {
+  const cy = Math.cos(yaw3d), sy = Math.sin(yaw3d);
+  const cp = Math.cos(pitch3d), sp = Math.sin(pitch3d);
+  const x1 = x * cy - y * sy;
+  const y1 = x * sy + y * cy;
+  const y2 = y1 * cp - z * sp;
+  const z2 = y1 * sp + z * cp;
+  const sc = (78 * zoom3d) / Math.max(1.2, 6.5 - y2);
+  return [w / 2 + x1 * sc, h / 2 - z2 * sc];
+}
+function draw3D() {
+  const cv = $("cloud3dCanvas");
+  const ctx = cv.getContext("2d");
+  const w = cv.width, h = cv.height;
+  ctx.fillStyle = "#06090f";
+  ctx.fillRect(0, 0, w, h);
+
+  // 地面参考网格
+  ctx.strokeStyle = "#172030";
+  ctx.lineWidth = 1;
+  for (let g = -4; g <= 4; g++) {
+    let a = proj3D(g, -4, 0, w, h), b = proj3D(g, 4, 0, w, h);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    a = proj3D(-4, g, 0, w, h); b = proj3D(4, g, 0, w, h);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  }
+  // 坐标轴
+  const o = proj3D(0, 0, 0, w, h);
+  const ax = proj3D(1, 0, 0, w, h), ay = proj3D(0, 1, 0, w, h), az = proj3D(0, 0, 1, w, h);
+  [[ax, "#ef4444"], [ay, "#22c55e"], [az, "#38bdf8"]].forEach(([p, col]) => {
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
+  });
+  // 点云渲染
+  for (let i = 0; i < cloudPts.length; i++) {
+    const p = cloudPts[i];
+    const [sx, sy] = proj3D(p[0], p[1], p[2], w, h);
+    const hue = Math.max(0, Math.min(240, Math.round((1 - (p[2] + 0.2) / 1.5) * 220)));
+    ctx.fillStyle = `hsl(${hue},85%,60%)`;
+    ctx.fillRect(sx, sy, 2.2, 2.2);
+  }
+  // 叠加路线
+  (S.routes || []).forEach((rt) => {
+    const wps = rt.waypoints || [];
+    if (wps.length < 2) return;
+    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    wps.forEach((p, idx) => {
+      const [sx, sy] = proj3D(p[0], p[1], 0.05, w, h);
+      if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    });
+    ctx.stroke();
+  });
+  $("mapInfo").textContent = `3D 点云视图（${cloudPts.length} 点）· 左键拖拽旋转，滚轮缩放`;
+}
+
+// ---------------- 业务操作 ----------------
+async function toggleVoice() {
+  const cur = Boolean((S.voice || {}).voice_enabled);
+  await apiPost("/api/voice", { enabled: !cur });
+}
+async function switchProfile() {
+  await apiPost("/api/profile", { profile: $("profileSel").value });
+}
+async function startNav(dry) {
+  if (!dry && !confirm("确认切入【真走模式】？请确认机器人电量充足、场地净空且手在急停上。")) return;
+  await apiPost("/api/start", { dry: dry, mode: "auto" });
+}
+async function doBringup() {
+  if (!confirm("确认执行起立并锁定 FSM 200 + BalanceMode=0？（电量 <20% 将自动拒绝）")) return;
+  await apiPost("/api/bringup", {});
+}
+async function doEstop() { await apiPost("/api/estop", { reason: "控制台红色急停" }); }
+async function doEstopRelease() { await apiPost("/api/estop/release", {}); }
+async function setHomeHere() { await apiPost("/api/home", {}); }
+async function clearKeepouts() { await apiPost("/api/keepout", { action: "clear" }); }
+
+async function saveDraftRoute() {
+  const pts = parsedDraft.length >= 2 ? parsedDraft : draftPts;
+  if (pts.length < 2) { alert("请先在 2D 地图上画一条至少 2 个点的虚拟线"); return; }
+  const nextNum = (S.routes || []).length + 1;
+  const rid = prompt("输入路线 ID / 名称（如 route_1 ~ route_6）：", "route_" + nextNum);
+  if (!rid) return;
+  const r = await apiPost("/api/routes/save", { id: rid, name: rid, points: pts, parse: true });
+  if (r.ok) {
+    if (!selectedQueue.includes(r.route.id)) selectedQueue.push(r.route.id);
+    clearDraft();
+  } else {
+    alert("保存失败：" + (r.msg || "未知错误"));
+  }
+}
+
+async function walkDraft(dry) {
+  const pts = parsedDraft.length >= 2 ? parsedDraft : draftPts;
+  if (pts.length < 2) { alert("请先画一条虚拟线"); return; }
+  if (!dry && !confirm("二次确认：是否让真机沿当前虚拟线行走？（精准平衡小步态）")) return;
+  await apiPost("/api/patrol/walk_line", { points: pts, dry: dry, confirm_live: !dry });
+}
+
+function toggleQueueItem(id) {
+  const idx = selectedQueue.indexOf(id);
+  if (idx >= 0) selectedQueue.splice(idx, 1); else selectedQueue.push(id);
+  renderRoutes();
+  draw2D();
+}
+function moveQueueItem(id, dir) {
+  const idx = selectedQueue.indexOf(id);
+  if (idx < 0) return;
+  const nxt = idx + dir;
+  if (nxt < 0 || nxt >= selectedQueue.length) return;
+  const t = selectedQueue[idx]; selectedQueue[idx] = selectedQueue[nxt]; selectedQueue[nxt] = t;
+  renderRoutes();
+}
+async function deleteRoute(id) {
+  if (!confirm("删除路线 " + id + "？")) return;
+  selectedQueue = selectedQueue.filter((x) => x !== id);
+  await apiPost("/api/routes/delete", { id });
+}
+
+async function startPatrol(dry) {
+  const q = selectedQueue.length ? selectedQueue : (S.routes || []).map((r) => r.id);
+  if (!q.length) { alert("请先至少保存并勾选一条路线"); return; }
+  if (!dry && !confirm("二次确认：真走执行队列 [" + q.join(" → ") + "]？")) return;
+  await apiPost("/api/patrol/start", {
+    queue: q,
+    loop_mode: $("loopModeSel").value,
+    dry: dry,
+    confirm_live: !dry,
+  });
+}
+async function pausePatrol() { await apiPost("/api/patrol/pause", { reason: "人工暂停并存断点" }); }
+async function resumePatrol(dry) {
+  if (!dry && !confirm("二次确认：从断点恢复【真走执行】？")) return;
+  await apiPost("/api/patrol/resume", { dry: dry, confirm_live: !dry });
+}
+async function returnHome() { await apiPost("/api/patrol/home", {}); }
+
+async function loadScriptFromBox() {
+  try {
+    const obj = JSON.parse($("scriptBox").value);
+    await apiPost("/api/script", obj);
+  } catch (e) {
+    alert("JSON 解析错误：" + e.message);
+  }
+}
+async function issueTicket() {
+  const txt = $("ticketTxt").value.trim();
+  if (!txt) return;
+  await apiPost("/api/issue", { text: txt });
+}
+
+function renderRoutes() {
+  const routes = S.routes || [];
+  const el = $("routeList");
+  if (!routes.length) {
+    el.innerHTML = '<div class="hint" style="padding:8px">暂无已存路线，请在左侧地图画线后点「存为新路线」。</div>';
+    return;
+  }
+  const byId = {};
+  routes.forEach((r) => { byId[r.id] = r; });
+  selectedQueue = selectedQueue.filter((id) => Boolean(byId[id]));
+  const ordered = [...selectedQueue.map((id) => byId[id]), ...routes.filter((r) => !selectedQueue.includes(r.id))];
+  el.innerHTML = ordered.map((r) => {
+    const qIdx = selectedQueue.indexOf(r.id);
+    const checked = qIdx >= 0 ? "checked" : "";
+    const tag = qIdx >= 0 ? `<span class="badge ok">#${qIdx + 1}</span>` : "";
+    return `<div class="route-item">
+      <input type="checkbox" ${checked} onchange="toggleQueueItem('${r.id}')">
+      ${tag}
+      <span class="rname">${r.name || r.id}</span>
+      <span class="rmeta">${(r.waypoints || []).length}点 · ${r.length_m || 0}m</span>
+      <button class="sm" onclick="moveQueueItem('${r.id}',-1)">↑</button>
+      <button class="sm" onclick="moveQueueItem('${r.id}',1)">↓</button>
+      <button class="sm" onclick="deleteRoute('${r.id}')">删</button>
+    </div>`;
+  }).join("");
+}
+
+function updateUI() {
+  const nav = S.nav || {};
+  const voice = S.voice || { voice_enabled: false };
+  const patrol = S.patrol || {};
+
+  // 顶部徽章与语音开关
+  const mb = $("modeBadge");
+  if (!S.running) { mb.textContent = "未启动"; mb.className = "badge"; }
+  else if (S.dry) { mb.textContent = "干跑模式（不动真机）"; mb.className = "badge dry"; }
+  else { mb.textContent = "★ 真走模式"; mb.className = "badge live"; }
+
+  const fb = $("fsmBadge");
+  fb.textContent = "FSM " + (nav.fsm != null ? nav.fsm : "—");
+  fb.className = "badge " + (nav.fsm === 200 ? "ok" : "");
+
+  const pb = $("patrolBadge");
+  pb.textContent = "巡逻: " + (patrol.state || "idle");
+
+  const vb = $("voiceBtn");
+  if (voice.voice_enabled) {
+    vb.textContent = "🔊 语音播报：已开启";
+    vb.className = "voice-btn on";
+  } else {
+    vb.textContent = `🔇 语音播报：已静音（默认·已拦${voice.n_suppressed || 0}条）`;
+    vb.className = "voice-btn muted";
+  }
+
+  if (nav.profile && $("profileSel").value !== nav.profile) {
+    $("profileSel").value = nav.profile;
+  }
+
+  // 三锁状态
+  $("lockBadge").textContent =
+    `dry:${nav.dry ? 1 : 0} l1:${nav.l1_dry ? 1 : 0} sh:${nav.shell_dry ? 1 : 0}`;
+
+  // KPI 仪表盘
+  const soc = nav.soc;
+  $("vSoc").textContent = soc != null ? soc + "%" : "—";
+  $("kpiSoc").className = "kpi " + (soc == null ? "" : (soc < 12 ? "bad" : (soc < 20 ? "warn" : "ok")));
+
+  $("vFsm").textContent = nav.fsm != null ? String(nav.fsm) : "—";
+  $("kpiFsm").className = "kpi " + (nav.fsm === 200 ? "ok" : "");
+
+  const tilt = nav.tilt;
+  $("vTilt").textContent = tilt != null ? tilt.toFixed(1) + "°" : "—";
+  $("kpiTilt").className = "kpi " + (tilt != null && tilt > 15 ? "bad" : "ok");
+
+  const knee = nav.knee;
+  $("vKnee").textContent = knee != null ? knee.toFixed(1) + " N·m" : "—";
+
+  const fe = nav.front_eff_m;
+  $("vFront").textContent = (fe != null ? fe.toFixed(2) + "m" : "畅通") + (nav.front_blind ? " [盲补]" : "");
+  $("kpiFront").className = "kpi " + (fe != null && fe < 0.65 ? "warn" : "ok");
+
+  $("vLink").textContent = `${nav.sensor_age_ms != null ? Math.round(nav.sensor_age_ms) + "ms" : "—"} · ${nav.n_cmd || 0}/${nav.n_dry || 0}`;
+
+  $("navDetail").textContent =
+    `状态=${nav.state || "未启动"} | 模式=${nav.mode_now || "—"} | 位姿=${nav.pose ? nav.pose.join(",") : "—"} | ${nav.msg || patrol.msg || ""}`;
+
+  // 断点栏
+  const ck = patrol.checkpoint;
+  if (patrol.has_checkpoint && ck) {
+    $("ckptBar").textContent =
+      `断点可续跑：队列 [${(ck.queue || []).join(" → ")}] · 当前第 ${(ck.route_idx || 0) + 1} 段 航点 #${(ck.wp_idx || 0) + 1} · 原因：${ck.reason || ck.status}`;
+  } else {
+    $("ckptBar").textContent = "断点状态：无未完成断点";
+  }
+
+  renderRoutes();
+  $("logBox").textContent = (S.logs || []).slice(-40).join("\n") || "暂无日志";
+  if (viewMode === "2d") draw2D(); else draw3D();
+}
+
+async function pollState() {
+  try {
+    S = await apiGet("/api/state");
+    updateUI();
+  } catch (e) {}
+}
+async function pollCloud3D() {
+  if (viewMode !== "3d") return;
+  try {
+    const d = await apiGet("/api/cloud");
+    if (d.ok && d.points) { cloudPts = d.points; draw3D(); }
+  } catch (e) {}
+}
+async function pollDetections() {
+  try {
+    const d = await apiGet("/api/lidar/detections");
+    liveDetections = d;
+    const bar = $("detectBar");
+    if (bar) {
+      const top = (d.objects || []).slice(0, 3)
+        .map((o) => `#${o.id}${o.category_cn}(${o.dir}${o.dist_m}m)`).join(" ｜ ");
+      bar.textContent = (d.robot_can_see ? "✓ " : "⚠ ") + (d.verdict || "等待点云") + (top ? " — " + top : "");
+    }
+    if (viewMode === "2d") draw2D();
+  } catch (e) {}
+}
+function pollMedia() {
+  // 无论导航是否启动，持续拉取黑白实时探测图（优先 8770 黑白图，降级 nav 地图）
+  const img = new Image();
+  img.onload = () => { mapImg = img; mapLoaded = true; if (viewMode === "2d") draw2D(); };
+  img.src = (S.running ? "/api/map.png?t=" : "/api/map_bw.png?t=") + Date.now();
+  const cam = $("camImg");
+  const nextCam = new Image();
+  nextCam.onload = () => {
+    cam.src = nextCam.src;
+    $("camBadge").textContent = "在线";
+    $("camBadge").className = "badge ok";
+  };
+  nextCam.onerror = () => {
+    $("camBadge").textContent = "未连接 5013";
+    $("camBadge").className = "badge";
+  };
+  nextCam.src = "/api/vision.jpg?t=" + Date.now();
+}
+
+async function initPage() {
+  try {
+    const sc = await apiGet("/api/script");
+    if (sc && sc.ok) $("scriptBox").value = JSON.stringify(sc, null, 2);
+  } catch (e) {}
+  await pollState();
+  await pollDetections();
+  setInterval(pollState, 1000);
+  setInterval(pollDetections, 400);
+  setInterval(pollMedia, 500);
+  setInterval(pollCloud3D, 700);
+}
+initPage();
+</script>
+</body>
+</html>

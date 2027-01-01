@@ -6,6 +6,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
 
 # Virtual envs
 .venv/
@@ -13,20 +14,34 @@ venv/
 env/
 bridge_env/
 g1_bridge_env/
-
-# Runtime / data / models (download the release package for these)
 runtime/
+
+# Runtime data / models (download the release package for these)
 models/
 data/
 printed_tickets_backup/
+ollama/
+ollama_models/
+logs/
 *.log
 *.wav
+*.mp4
+*.webm
+*.onnx
+*.npz
+*.mdl
+*.fst
+*.sqlite
+*.db
 *.lock
 *.tmp
 
 # Local config backups, generated ticket codes and secrets
 *.bak
+*.bak_*
+*.bak-*
 **/codes.csv
+**/tickets.csv
 .env
 .env.*
 secrets.*
@@ -35,13 +50,24 @@ secrets.*
 *.p12
 *.pfx
 
-# Build artifacts / upload helpers
+# Build artifacts / binaries / upload helpers
 dist/
 build/
 *.zip
-.gh_upload_checkpoint.json
 *.7z
 *.tar.gz
+*.whl
+*.exe
+*.dll
+*.so
+*.gh_upload_checkpoint.json
+
+# Local agent state / browser profile / screenshots
+.workbuddy/
+.workbuddy-ai/
+.browser_profile/
+.screenshots/
+.trae-html-share-packages/
 
 # OS / editor
 .DS_Store

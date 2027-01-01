@@ -62,6 +62,7 @@ function switchTab(tabId) {
     if (tabId === 'sensors') startSensorPolling(); else stopSensorPolling();
     if (tabId === 'motion') startMotionPolling(); else stopMotionPolling();
     if (tabId === 'control') startReceptionPolling(); else stopReceptionPolling();
+    if (tabId === 'planner') startPlannerPolling(); else { stopPlannerPolling(); if (typeof _plKmStopNow === 'function' && _plKmActiveDir) _plKmStopNow('切换页面自动停步'); }
 }
 
 function showToast(message, type = 'success') {
@@ -120,12 +121,12 @@ function checkHealth() {
                 if (anyAlive) {
                     sysDot.className = 'w-3 h-3 rounded-full bg-emerald-500 animate-pulse';
                     sysTxt.innerText = '正常运行';
-                    document.getElementById('btn-quick-start').innerText = '停止系统';
+                    document.getElementById('btn-quick-start').innerText = '停止全部服务';
                     document.getElementById('btn-quick-start').onclick = stopSystem;
                 } else {
                     sysDot.className = 'w-3 h-3 rounded-full bg-slate-300';
                     sysTxt.innerText = '未启动';
-                    document.getElementById('btn-quick-start').innerText = '一键启动系统';
+                    document.getElementById('btn-quick-start').innerText = '一键启动全部服务';
                     document.getElementById('btn-quick-start').onclick = startSystem;
                 }
 
@@ -145,6 +146,7 @@ function checkHealth() {
                 updateModuleBadge('sensor', st.modules.sensor);
                 updateModuleBadge('motion', st.modules.motion);
                 updateModuleBadge('vision', st.modules.vision);
+                updateModuleBadge('nav5020', st.modules.nav5020);
                 updateSayState(st.modules.asr);
                 if (currentTab === 'processes') fetchLogs();
                 if (st.sensor && currentTab !== 'sensors') {
@@ -433,7 +435,7 @@ function saveConfig(e) {
         server: {
             consoleport: parseInt(form.elements['server_consoleport'].value) || 5000,
             redeemport: parseInt(form.elements['server_redeemport'].value) || 5001,
-            mock_port: 5002
+            mock_port: 8080
         },
         llm: {
             apiurl: form.elements['llm_apiurl'].value,
@@ -509,8 +511,8 @@ function detectBridgePython() {
             }
             const d = res.data;
             const statusText = d.python_ok
-                ? `✅ 可用：${d.python || ''}`
-                : '❌ 未找到可用解释器';
+                ? `可用：${d.python || ''}`
+                : '未找到可用解释器';
             const cands = (d.candidates && d.candidates.length)
                 ? d.candidates.map(c => '  - ' + c).join('\n')
                 : '  （无）';
@@ -554,6 +556,12 @@ function stopSensorPolling() {
     if (sensorTimer) {
         clearInterval(sensorTimer);
         sensorTimer = null;
+    }
+    // 离开传感器页时断开 MJPEG 长连接，避免隐藏的视频流占用浏览器连接数
+    const img = document.getElementById('g1-video-img');
+    if (img && videoStreaming) {
+        img.removeAttribute('src');
+        videoStreaming = false;
     }
 }
 
@@ -1058,7 +1066,7 @@ function motionPlay() {
 function motionStop() {
     fetch('/api/motion/stop', { method: 'POST' })
         .then(r => r.json())
-        .then(d => showToast(d.msg || (d.ok ? '已停止' : '当前没有播放'), d.ok ? 'success' : 'error'))
+        .then(d => { showToast(d.msg || (d.ok ? '已停止' : '当前没有播放'), d.ok ? 'success' : 'error'); pollMotion(); })
         .catch(() => showToast('停止请求失败', 'error'));
 }
 
@@ -1096,7 +1104,7 @@ window.addEventListener('DOMContentLoaded', () => {
 /* ==================================================================
    接待工作台：听 → 生成 → 呈现/出票
    ------------------------------------------------------------------
-   生成走本机 Ollama（qwen3:8b），由主控台转发；出票记录进 data/tickets.csv，
+   生成走随包千逐模型（qianzhu-9b:latest，由包内 Ollama 运行），由主控台转发；出票记录进 data/tickets.csv，
    礼品码从 codes.csv 的 unused 池里取，核销中心可直接核销。
    ================================================================== */
 let rcTicket = null;
@@ -1124,7 +1132,7 @@ function startReceptionPolling() {
     rcLlmTimer = setInterval(() => { refreshLlm(true); }, 15000);
 }
 
-/* 姿势下拉直接用动作库；进页面时拉一次（不用先去「动作与剪影」） */
+/* 姿势下拉直接用动作库；进页面时拉一次（不用先去「动作控制」） */
 function rcLoadPoses() {
     fetch('/api/motion/state')
         .then(r => r.json())
@@ -1139,6 +1147,11 @@ function rcLoadPoses() {
 }
 
 function stopReceptionPolling() {
+    const vimg = document.getElementById('rc-vis-img');
+    if (vimg && rcVisStreaming) {
+        vimg.removeAttribute('src');
+        rcVisStreaming = false;
+    }
     if (rcLlmTimer) { clearInterval(rcLlmTimer); rcLlmTimer = null; }
     if (rcMicTimer) { clearInterval(rcMicTimer); rcMicTimer = null; }
     if (rcAutoTimer) { clearInterval(rcAutoTimer); rcAutoTimer = null; }
@@ -1263,7 +1276,7 @@ function rcPollAuto() {
 }
 
 function stopLlm() {
-    if (!confirm('关闭本机 Ollama？下次要用再点「启动模型」。')) return;
+    if (!confirm('关闭本机千逐模型服务（Ollama）？下次要用再点「启动模型」。')) return;
     fetch('/api/llm/stop', { method: 'POST' })
         .then(r => r.json())
         .then(d => { showToast(d.msg || (d.ok ? '已关闭' : '关闭失败'), d.ok ? 'success' : 'error'); refreshLlm(true); })
@@ -1333,7 +1346,7 @@ function rcFillPoses(selected) {
     if (!sel) return;
     const list = rcPoses();
     if (!list.length) {
-        sel.innerHTML = '<option value="">（动作库为空，先去「动作与剪影」导入）</option>';
+        sel.innerHTML = '<option value="">（动作库为空，先去「动作控制」导入）</option>';
         return;
     }
     sel.innerHTML = list.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
@@ -1435,7 +1448,7 @@ function rcSpeak() {
 function rcPose() {
     const t = rcCurrentTicket();
     if (!t) return showToast('先点「生成作品」', 'error');
-    if (!t.pose) return showToast('动作库是空的，先去「动作与剪影」导入一个动作', 'error');
+    if (!t.pose) return showToast('动作库是空的，先去「动作控制」导入一个动作', 'error');
     const speed = parseFloat((document.getElementById('motion-speed') || {}).value || '0.2');
     fetch('/api/motion/play', {
         method: 'POST',
@@ -1752,7 +1765,7 @@ function updateAuthAndNetworkBadges(auth) {
     const badge = document.getElementById('prm-auth-badge');
     if (badge) {
         if (auth.token_configured) {
-            badge.innerText = hasSessionTok ? `🔐 ${auth.header} 已就绪` : `🔒 需验证 ${auth.header}`;
+            badge.innerText = hasSessionTok ? `${auth.header} 已就绪` : `需验证 ${auth.header}`;
             badge.style.background = hasSessionTok ? '#ecfdf5' : '#fef3c7';
             badge.style.color = hasSessionTok ? '#065f46' : '#92400e';
         } else if (auth.remote_client) {
@@ -1769,7 +1782,7 @@ function updateAuthAndNetworkBadges(auth) {
     const envHint = document.getElementById('promise-token-env-hint');
     if (envHint) {
         envHint.innerText = auth.token_configured
-            ? `✅ 已检测到环境变量 ${auth.token_env}（明文不落盘）`
+            ? `已检测到环境变量 ${auth.token_env}（明文不落盘）`
             : `ℹ️ 当前未设置环境变量 ${auth.token_env}（本机可用，跨设备远程操控已自动锁定）`;
         envHint.className = 'text-xs font-medium ' + (auth.token_configured ? 'text-emerald-600' : 'text-slate-500');
     }
@@ -1813,7 +1826,7 @@ function renderPromiseStatus(snap) {
         if (!snap.enabled) {
             pill.className = 'prm-pill offline';
             dot.className = 'prm-dot offline';
-            label.innerText = 'Promise 主控台 · 已禁用';
+            label.innerText = 'Promise 已禁用';
         } else if (snap.connected && frozen) {
             pill.className = 'prm-pill frozen';
             dot.className = 'prm-dot frozen';
@@ -1850,7 +1863,7 @@ function togglePromiseDrawer() {
     const btn = document.getElementById('promise-drawer-btn');
     if (!drawer) return;
     const isOpen = drawer.classList.toggle('open');
-    if (btn) btn.innerHTML = isOpen ? '<span>⚡ 收起操控 ▴</span>' : '<span>⚡ 远程操控 ▾</span>';
+    if (btn) btn.innerHTML = isOpen ? '<span>收起操控 ▴</span>' : '<span>远程操控 ▾</span>';
     if (isOpen) refreshPromiseStatus(false);
 }
 
@@ -2009,4 +2022,1649 @@ function initPromiseBridgeUI() {
 window.addEventListener('DOMContentLoaded', () => {
     initAvatarSystem();
     initPromiseBridgeUI();
+    plInitDefaultSteps();
 });
+
+// ======================================================================
+// 2026-12-22 新增：全流程运控与户外轻步规划前端控制逻辑
+// ======================================================================
+let _plannerTimer = null;
+let _plannerPresets = [];
+let _plannerSteps = [];
+
+let _estopInFlight = false;
+
+function _estopBanner(kind, text) {
+    const b = document.getElementById('estop-result-banner');
+    if (!b) return;
+    b.className = 'estop-result ' + kind;
+    b.textContent = text;
+    b.style.display = 'flex';
+    clearTimeout(b._hideTimer);
+    if (kind === 'ok') b._hideTimer = setTimeout(() => { b.style.display = 'none'; }, 6000);
+}
+
+function setEstopLatchedUI(latched) {
+    const bar = document.getElementById('estop-latch-bar');
+    if (bar) bar.style.display = latched ? 'flex' : 'none';
+    document.body.classList.toggle('estop-latched', !!latched);
+}
+
+async function triggerGlobalRobotEstop() {
+    // 立即给出反馈（乐观提示），结果回来后再显示各桥真实状态
+    _estopBanner('pending', '⏹ 正在急停…');
+    const fb = document.getElementById('pl-ctrl-feedback');
+    if (fb) fb.textContent = '⏹ 正在急停…';
+    setEstopLatchedUI(true);
+    if (_estopInFlight) return;   // 连按只发一次，避免重复请求堆积
+    _estopInFlight = true;
+    const t0 = performance.now();
+    try {
+        const r = await fetch('/api/robot/estop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+        });
+        let d = {};
+        try { d = await r.json(); } catch (e) { d = {}; }
+        const ms = Math.round(performance.now() - t0);
+        if (r.ok && d.ok) {
+            _estopBanner('ok', '✓ ' + (d.msg || '全局急停已触发') + '（往返 ' + ms + 'ms）');
+            showToast(d.msg || '全局急停已触发（StopMove，未卸力）', 'success');
+        } else {
+            const why = d.msg || ('HTTP ' + r.status);
+            _estopBanner('fail', '急停未确认：' + why + '（往返 ' + ms + 'ms）');
+            showToast('⚠ 急停未确认：' + why, 'error');
+        }
+        if (fb) fb.textContent = d.msg || '全局急停已触发';
+        setEstopLatchedUI(d.estop_latched !== false);
+        refreshRobotPlanner(true);
+    } catch (e) {
+        _estopBanner('fail', '⚠ 急停请求失败：' + e + ' —— 请立即使用遥控器/机身急停！');
+        showToast('全局急停请求失败：' + e, 'error');
+    } finally {
+        _estopInFlight = false;
+    }
+}
+
+async function releaseConsoleEstop() {
+    try {
+        const r = await fetch('/api/robot/estop/release', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+        });
+        const d = await r.json();
+        if (d.ok) {
+            setEstopLatchedUI(false);
+            const b = document.getElementById('estop-result-banner');
+            if (b) b.style.display = 'none';
+            showToast(d.msg || '已解除急停锁定', 'success');
+        } else {
+            showToast(d.msg || '解除急停失败', 'error');
+        }
+        refreshRobotPlanner(true);
+    } catch (e) {
+        showToast('解除急停请求失败：' + e, 'error');
+    }
+}
+
+// 全局键盘急停：捕获阶段监听，Esc 在输入框里也生效；空格仅在非输入控件时生效
+(function installGlobalEstopHotkeys() {
+    const isTyping = (el) => {
+        if (!el) return false;
+        const tag = (el.tagName || '').toLowerCase();
+        return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+    };
+    window.addEventListener('keydown', (e) => {
+        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+        const key = e.key;
+        if (key === 'Escape' || key === 'Esc') {
+            e.preventDefault();
+            triggerGlobalRobotEstop();
+        } else if ((key === ' ' || key === 'Spacebar' || e.code === 'Space') && !isTyping(e.target)) {
+            e.preventDefault();   // 防止页面滚动 / 触发当前聚焦按钮
+            triggerGlobalRobotEstop();
+        }
+    }, true);
+})();
+
+// 不在运控页时也定期同步急停锁定状态（轻量，仅读主控台聚合状态）
+setInterval(() => { if (currentTab !== 'planner') refreshRobotPlanner(false, true); }, 2500);
+
+function startPlannerPolling() {
+    refreshRobotPlanner(true);
+    if (_plannerTimer) return;
+    _plannerTimer = setInterval(() => refreshRobotPlanner(false), 800);
+}
+
+function stopPlannerPolling() {
+    if (_plannerTimer) {
+        clearInterval(_plannerTimer);
+        _plannerTimer = null;
+    }
+}
+
+function _plSetText(id, txt) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+}
+
+let _plannerRefreshing = false;
+let _plannerRefreshPending = false;
+
+async function refreshRobotPlanner(fresh, background) {
+    // 防重叠：上一次还没回来就不再发新请求；期间若有人要求刷新，结束后补一次
+    if (_plannerRefreshing) {
+        if (!background) _plannerRefreshPending = true;
+        return;
+    }
+    _plannerRefreshing = true;
+    try {
+        const r = await fetch('/api/robot/overview' + (fresh ? '?fresh=1' : ''));
+        const d = await r.json();
+        const f = d.fsm || {};
+        const body = f.body || {};
+        const diag = f.diag || {};
+        const nav5020 = d.nav5020 || {};
+        const nav = nav5020.nav || {};
+        const pl = (d.plan && d.plan.state) ? d.plan.state : {};
+        if (typeof d.estop_latched === 'boolean') setEstopLatchedUI(d.estop_latched);
+        if (d.plan && Array.isArray(d.plan.presets) && d.plan.presets.length) {
+            _plannerPresets = d.plan.presets;
+            const pSel = document.getElementById('pl-preset-sel');
+            if (pSel) {
+                const curVal = pSel.value;
+                const sig = _plannerPresets.map(p => `${p.id}|${p.name}`).join(';;');
+                if (pSel.dataset.sig !== sig) {
+                    pSel.innerHTML = '';
+                    _plannerPresets.forEach(p => {
+                        const opt = document.createElement('option');
+                        opt.value = p.id;
+                        opt.textContent = p.name || p.id;
+                        pSel.appendChild(opt);
+                    });
+                    pSel.dataset.sig = sig;
+                    if (curVal && _plannerPresets.some(p => p.id === curVal)) {
+                        pSel.value = curVal;
+                    }
+                }
+            }
+            if (!_plannerSteps.length) plLoadPreset();
+        }
+
+        const fsmVal = f.fsm;
+        _plSetText('pl-m-fsm', fsmVal != null ? `${fsmVal} · ${f.fsm_name || ''}` : '未读到');
+        _plSetText('pl-m-knee', body.knee_tau != null ? `${Number(body.knee_tau).toFixed(2)} N·m` : '—');
+        _plSetText('pl-m-tilt', body.tilt_deg != null ? `${Number(body.tilt_deg).toFixed(1)}°` : '—');
+        const soc = body.soc != null ? body.soc : ((d.sensor && d.sensor.battery) ? d.sensor.battery.soc : null);
+        _plSetText('pl-m-soc', soc != null ? `${soc}%` : '—');
+        const sw = f.swing_height != null ? Number(f.swing_height).toFixed(3) + 'm' : '—';
+        const armTxt = f.arm_sdk_active === true ? '占用(true)' : (f.arm_sdk_active === false ? '空闲' : '—');
+        _plSetText('pl-m-arm', `${armTxt} / ${sw}`);
+        const navRun = nav5020.running ? (nav5020.dry ? '干跑' : '真走') : '未启';
+        const estopTxt = nav.estop ? '急停锁存' : '正常';
+        _plSetText('pl-m-nav', `${navRun} · ${estopTxt}`);
+        _plSetText('pl-diag-msg', diag.msg || f.msg || '等待机器人状态…');
+
+        const pill = document.getElementById('pl-fsm-pill');
+        if (pill) {
+            const okWalk = !!diag.can_walk;
+            pill.className = 'g1-pill ' + (okWalk ? 'ok' : (fsmVal != null ? 'warn' : ''));
+            const sp = pill.querySelector('span');
+            if (sp) sp.textContent = fsmVal != null ? `FSM ${fsmVal} · ${okWalk ? '可运动' : '静态'}` : 'FSM 未知';
+        }
+
+        const pPill = document.getElementById('pl-plan-pill');
+        if (pPill) {
+            pPill.textContent = pl.active ? `执行中 ${pl.step_idx}/${pl.total}` : '空闲';
+        }
+        if (pl.last_msg) _plSetText('pl-plan-msg', pl.last_msg);
+
+        const navBadge = document.getElementById('pl-nav-badge');
+        if (navBadge) {
+            navBadge.textContent = !nav5020.ok ? '5020 未启动' :
+                (nav5020.running ? ((nav5020.dry ? '干跑中' : '真走中') + (nav.estop ? ' · 急停锁存' : '')) : '已就绪(未启建图)');
+        }
+        const navSum = document.getElementById('pl-nav-summary');
+        if (navSum) {
+            if (!nav5020.ok) {
+                navSum.style.color = '';
+                navSum.textContent = '导航台 5020 未启动，点击右侧「干跑启动建图」或「真走启动」会自动拉起（黑白探测图仍实时运行）。';
+            } else if (!nav5020.running) {
+                navSum.style.color = '';
+                navSum.textContent = '导航台 5020 已在线，尚未启动建图/导航。';
+            } else {
+                const pose = Array.isArray(nav.pose) ? nav.pose.join(', ') : '—';
+                const pt = nav5020.patrol ? `${nav5020.patrol.state} (${nav.profile || nav5020.profile || 'ultra_safe_test'})` : '待命';
+                const rsn = nav.shell_reason || nav.msg || '';
+                const stalled = (!nav5020.dry && nav.state === 'navigating' && Math.abs(nav.v || 0) < 0.005 && Math.abs(nav.w || 0) < 0.01 && rsn);
+                navSum.style.color = stalled ? '#dc2626' : '';
+                navSum.textContent = `FSM=${nav.fsm ?? '—'} · 状态=${nav.state || '—'} · 档位=${nav.profile || '—'} · 速度=(${nav.v || 0},${nav.w || 0}) · 实发=${nav.n_cmd || 0} · 位姿=(${pose}) · 巡逻=${pt}` +
+                    (rsn ? ` · ${stalled ? '⛔拦停原因：' : ''}${rsn}` : '');
+            }
+        }
+        plUpdatePatrolConsole(nav5020, d.lidar_detections);
+    } catch (e) {
+        _plSetText('pl-diag-msg', '状态刷新失败：' + e);
+    } finally {
+        _plannerRefreshing = false;
+        if (_plannerRefreshPending) {
+            _plannerRefreshPending = false;
+            setTimeout(() => refreshRobotPlanner(false), 0);
+        }
+    }
+}
+
+async function plBringup(targetMode) {
+    const label = targetMode === 'run' ? '奔跑模式 (FSM 801) + 轻步态' : '站立平衡 (FSM 200) + 轻步态';
+    if (!confirm(`确认执行「一键起立 → ${label}」？\n\n安全确认：\n① 机器人处于安全平整场地（或吊架保护下）\n② 若当前为 FSM=0/1，仅确认膝力矩 <1.0 N·m（未承重）才经阻尼中转起立\n③ 站立中绝不发 Damp，起立后自动套用最小速档 0 + 低抬脚轻步态`)) return;
+    _plSetText('pl-ctrl-feedback', '⏳ 正在执行起立流程（可能需要 5~18 秒，请勿重复点击）…');
+    try {
+        const r = await fetch('/api/robot/bringup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target_mode: targetMode, apply_gentle: true })
+        });
+        const d = await r.json();
+        _plSetText('pl-ctrl-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || '完成'));
+        showToast(d.msg || (d.ok ? '起立就绪' : '起立未完成'), d.ok ? 'success' : 'error');
+        refreshRobotPlanner(true);
+    } catch (e) {
+        _plSetText('pl-ctrl-feedback', '✗ 起立请求失败：' + e);
+    }
+}
+
+async function plSwitchFsm(mode) {
+    if (mode !== 'stop') {
+        const nm = mode === 'run' ? '奔跑模式 (FSM 801)' : '站立平衡 (FSM 200)';
+        if (!confirm(`确认切换到「${nm}」并套用最小速档轻步态？`)) return;
+    }
+    _plSetText('pl-ctrl-feedback', '⏳ 正在下发模式指令…');
+    try {
+        const r = await fetch('/api/robot/fsm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode })
+        });
+        const d = await r.json();
+        _plSetText('pl-ctrl-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || ''));
+        showToast(d.msg || (d.ok ? '切换完成' : '切换未生效'), d.ok ? 'success' : 'error');
+        refreshRobotPlanner(true);
+    } catch (e) {
+        _plSetText('pl-ctrl-feedback', '✗ 模式切换失败：' + e);
+    }
+}
+
+async function plApplyGentleGait() {
+    _plSetText('pl-ctrl-feedback', '⏳ 正在同步宇树官方标准步态（速档 1 + 抬脚 0.06m + 静站平衡 0）…');
+    try {
+        const r = await fetch('/api/motion/gait_profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ swing_height: 0.06, speed_mode: 1, balance_mode: 0 })
+        });
+        const d = await r.json();
+        _plSetText('pl-ctrl-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || '已同步官方标准步态'));
+        showToast(d.msg || '已同步官方标准步态', d.ok ? 'success' : 'error');
+        refreshRobotPlanner(true);
+    } catch (e) {
+        _plSetText('pl-ctrl-feedback', '✗ 步态下发失败：' + e);
+    }
+}
+
+async function plReleaseArmSdk() {
+    try {
+        const r = await fetch('/api/robot/arm_sdk_release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const d = await r.json();
+        _plSetText('pl-ctrl-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || ''));
+        refreshRobotPlanner(true);
+    } catch (e) {
+        _plSetText('pl-ctrl-feedback', '✗ 释放 arm_sdk 失败：' + e);
+    }
+}
+
+async function plMoveStep(direction) {
+    const dry = !!(document.getElementById('pl-step-dry') && document.getElementById('pl-step-dry').checked);
+    const dist = Math.max(0.2, Math.min(2.5, Number(document.getElementById('pl-step-dist')?.value || 0.6)));
+    const deg = Math.max(15, Math.min(180, Number(document.getElementById('pl-step-deg')?.value || 45)));
+    const spd = Math.max(0.18, Math.min(0.46, Number(document.getElementById('pl-step-v')?.value || 0.34)));
+    const om = Math.max(0.26, Math.min(0.78, Number(document.getElementById('pl-step-w')?.value || 0.55)));
+    const payload = { direction, dist_m: dist, deg, speed: spd, omega: om, dry };
+    _plSetText('pl-step-feedback', `⏳ 执行 ${direction}${dry ? ' (干跑)' : ''}…`);
+    try {
+        const r = await fetch('/api/robot/move_step', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        _plSetText('pl-step-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || ''));
+        if (!d.ok) showToast(d.msg || '单步执行失败', 'error');
+        refreshRobotPlanner(false);
+    } catch (e) {
+        _plSetText('pl-step-feedback', '✗ 单步失败：' + e);
+    }
+}
+
+function plInitDefaultSteps() {
+    if (_plannerSteps.length) return;
+    _plannerSteps = [
+        { type: 'gait', label: '官方标准步态（速档1+抬脚0.06m）', swing_height: 0.06, speed_mode: 1, balance_mode: 0 },
+        { type: 'move', label: '官方稳步前进 1.0m', direction: 'forward', dist_m: 1.0, speed: 0.34 },
+        { type: 'wait', label: '停稳 1.2s', sec: 1.2 },
+        { type: 'arm_action', label: '挥手打招呼(#25)', action_id: 25 },
+        { type: 'wait', label: '停稳 1.2s', sec: 1.2 },
+        { type: 'move', label: '稳步后退 0.8m 归位', direction: 'backward', dist_m: 0.8, speed: 0.26 }
+    ];
+    plRenderSteps();
+}
+
+function plRenderSteps() {
+    const box = document.getElementById('pl-steps-list');
+    if (!box) return;
+    if (!_plannerSteps.length) {
+        box.innerHTML = '<div class="g1-sub">规划步骤为空：点击上方「载入预设」或「+快捷步骤」编排路线。</div>';
+        return;
+    }
+    box.innerHTML = '';
+    _plannerSteps.forEach((s, idx) => {
+        const row = document.createElement('div');
+        row.className = 'motion-row';
+        row.style.cursor = 'default';
+        row.innerHTML = `<div class="nm">${idx + 1}. ${s.label || s.type}</div><div class="meta">${s.type}</div>`;
+        const act = document.createElement('div');
+        act.className = 'act';
+        const del = document.createElement('button');
+        del.className = 'del';
+        del.textContent = '删';
+        del.onclick = () => { _plannerSteps.splice(idx, 1); plRenderSteps(); };
+        act.appendChild(del);
+        row.appendChild(act);
+        box.appendChild(row);
+    });
+}
+
+function plLoadPreset() {
+    const pid = document.getElementById('pl-preset-sel')?.value || 'outdoor_light_check';
+    const hit = _plannerPresets.find(p => p.id === pid);
+    if (hit && Array.isArray(hit.steps)) {
+        _plannerSteps = hit.steps.map(x => Object.assign({}, x));
+        plRenderSteps();
+        _plSetText('pl-plan-msg', `已载入：${hit.name}`);
+        return;
+    }
+    // 离线兜底
+    plInitDefaultSteps();
+}
+
+function plClearSteps() {
+    _plannerSteps = [];
+    plRenderSteps();
+}
+
+function plAddQuickStep(kind) {
+    const map = {
+        forward: { type: 'move', label: '稳步前进 0.8m', direction: 'forward', dist_m: 0.8, speed: 0.34 },
+        turn_left: { type: 'turn', label: '标准左转 45°', direction: 'left', deg: 45, omega: 0.55 },
+        turn_right: { type: 'turn', label: '标准右转 45°', direction: 'right', deg: 45, omega: 0.55 },
+        wait: { type: 'wait', label: '停稳 1.5s', sec: 1.5 },
+        wave: { type: 'arm_action', label: '挥手打招呼(#25)', action_id: 25 },
+        heart: { type: 'arm_action', label: '双手比心(#20)', action_id: 20 },
+        dance: { type: 'dance', label: '阳光展翅·双挥手比心', dance_id: 'sway_groove', speed_scale: 0.9 },
+        tts: { type: 'tts', label: '语音：你好欢迎参观', text: '你好呀，我是时迁，欢迎来到实测现场！' }
+    };
+    if (map[kind]) {
+        _plannerSteps.push(Object.assign({}, map[kind]));
+        plRenderSteps();
+    }
+}
+
+async function plRunPlan(dry) {
+    if (!_plannerSteps.length) {
+        showToast('请先添加至少一步规划步骤', 'error');
+        return;
+    }
+    if (!dry && !confirm(`确认在真机上执行当前 ${ _plannerSteps.length } 步户外轻步规划？\n\n请确认：\n① 机器人已在站立/奔跑态 (FSM 200/801/802)\n② 周围 1.5 m 内空旷安全\n③ 随时可点页面右上角「全局急停」停步`)) return;
+    _plSetText('pl-plan-msg', dry ? '干跑校验中…' : '启动真机轻步执行…');
+    try {
+        const r = await fetch('/api/robot/plan/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: '户外组合规划', steps: _plannerSteps, dry: !!dry, ensure_gait: true })
+        });
+        const d = await r.json();
+        _plSetText('pl-plan-msg', (d.ok ? '✓ ' : '⚠ ') + (d.msg || ''));
+        showToast(d.msg || (d.ok ? '规划已启动' : '启动失败'), d.ok ? 'success' : 'error');
+        refreshRobotPlanner(false);
+    } catch (e) {
+        _plSetText('pl-plan-msg', '✗ 启动规划失败：' + e);
+    }
+}
+
+async function plPlanStop() {
+    try {
+        const r = await fetch('/api/robot/plan/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const d = await r.json();
+        _plSetText('pl-plan-msg', '⏹ ' + (d.msg || '已停步'));
+        _plSetText('pl-step-feedback', '⏹ ' + (d.msg || '已停步'));
+        refreshRobotPlanner(false);
+    } catch (e) {
+        _plSetText('pl-plan-msg', '✗ 停止失败：' + e);
+    }
+}
+
+async function plNavAction(subpath, body) {
+    try {
+        const r = await fetch('/api/nav/' + subpath, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {})
+        });
+        const d = await r.json();
+        _plSetText('pl-nav-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || subpath));
+        showToast(d.msg || (d.ok ? '操作成功' : '操作失败'), d.ok ? 'success' : 'error');
+        refreshRobotPlanner(false);
+    } catch (e) {
+        _plSetText('pl-nav-feedback', '✗ 导航台请求失败：' + e);
+    }
+}
+
+async function plNavStart(dry) {
+    if (!dry && !confirm('确认启动「真走避障导航」？（保持当前官方走跑模式稳站，绝不突变模式；请确认场地安全）')) return;
+    await plNavAction('start', { dry: !!dry, bringup: false });
+}
+
+async function plNavSetProfile() {
+    const prof = document.getElementById('pl-patrol-prof')?.value || 'outdoor_test';
+    await plNavAction('profile', { profile: prof });
+}
+
+async function plNavStartPatrol() {
+    await plStartQueuePatrol(false);
+}
+
+// ======================================================================
+// 2026-12-23 主控台内嵌：实时视觉画面划线引导 + 雷达黑白同步校验 + 断点续跑 + 静音总开关
+// ======================================================================
+const _plBw = {
+    viewMode: 'vision',    // vision(默认：第一视角画面画线) | lidar(雷达俯视画线)
+    tool: 'free',          // free | poly | keepout
+    showMarkers: true,     // true=精准小点标(不遮通道) | false=纯黑白图
+    draft: [],             // [[wx, wy], ...] 世界系投影航点
+    draftBody: [],         // [[bx, by], ...] 机体系投影点（供 5012 直接沿视觉线稳步走）
+    parsed: [],            // 平滑校验后预览点
+    drawing: false,
+    drawSource: 'vision',  // vision | lidar
+    koStart: null,
+    koDrag: null,
+    bwImg: new Image(),
+    bwLoaded: false,
+    camImg: new Image(),
+    camLoaded: false,
+    camBusy: false,
+    nav5020: {},
+    det: null,
+    queue: [],
+    voiceEnabled: false,
+    inited: false,
+};
+
+// G1 头部相机地面投影参数（1280x720 实测标定：机头高 1.18m，俯角 32°，HFOV 78° / VFOV 48°）
+const _PL_CAM = {
+    h: 1.18,
+    pitchRad: 32.0 * Math.PI / 180,
+    tanHalfH: Math.tan(39.0 * Math.PI / 180),
+    tanHalfV: Math.tan(24.0 * Math.PI / 180),
+    minX: 0.45,
+    maxX: 4.60,
+};
+
+function _plVisionToBody(cv, cx, cy) {
+    const u = Math.max(0.02, Math.min(0.98, cx / cv.width));
+    const v = Math.max(0.06, Math.min(0.98, cy / cv.height));
+    const alphaV = Math.atan((v - 0.5) * 2.0 * _PL_CAM.tanHalfV);
+    const dep = Math.max(12.0 * Math.PI / 180, _PL_CAM.pitchRad + alphaV);
+    const bx = Math.max(_PL_CAM.minX, Math.min(_PL_CAM.maxX, _PL_CAM.h / Math.tan(dep)));
+    const rayLen = _PL_CAM.h / Math.sin(dep);
+    const by = Math.max(-2.6, Math.min(2.6, rayLen * (0.5 - u) * 2.0 * _PL_CAM.tanHalfH * Math.cos(alphaV)));
+    return [Number(bx.toFixed(3)), Number(by.toFixed(3))];
+}
+
+function _plBodyToVision(cv, bx, by) {
+    if (bx < 0.35 || bx > 8.0) return null;
+    const dep = Math.atan2(_PL_CAM.h, bx);
+    const alphaV = dep - _PL_CAM.pitchRad;
+    const v = 0.5 + Math.tan(alphaV) / (2.0 * _PL_CAM.tanHalfV);
+    const rayLen = Math.hypot(bx, _PL_CAM.h);
+    const denom = Math.max(0.15, rayLen * 2.0 * _PL_CAM.tanHalfH * Math.cos(alphaV));
+    const u = 0.5 - (by / denom);
+    if (u < -0.15 || u > 1.15 || v < -0.15 || v > 1.15) return null;
+    return [u * cv.width, v * cv.height];
+}
+
+function _plBodyToWorld(bx, by) {
+    const [rx, ry, yaw] = _plRobotPose();
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    return [Number((rx + bx * c - by * s).toFixed(3)), Number((ry + bx * s + by * c).toFixed(3))];
+}
+
+function _plWorldToBody(wx, wy) {
+    const [rx, ry, yaw] = _plRobotPose();
+    const dx = wx - rx, dy = wy - ry;
+    const c = Math.cos(-yaw), s = Math.sin(-yaw);
+    return [dx * c - dy * s, dx * s + dy * c];
+}
+
+function plSetCanvasView(mode) {
+    _plBw.viewMode = (mode === 'lidar') ? 'lidar' : 'vision';
+    const bV = document.getElementById('pl-view-vision');
+    const bL = document.getElementById('pl-view-lidar');
+    if (bV) bV.className = 'g1-btn ' + (_plBw.viewMode === 'vision' ? 'primary' : 'ghost');
+    if (bL) bL.className = 'g1-btn ' + (_plBw.viewMode === 'lidar' ? 'primary' : 'ghost');
+    const vw = document.getElementById('pl-vision-wrap');
+    const lw = document.getElementById('pl-lidar-wrap');
+    if (vw && lw) {
+        if (_plBw.viewMode === 'vision') {
+            vw.style.display = 'block';
+            lw.style.aspectRatio = '16/9';
+            lw.style.maxHeight = '220px';
+        } else {
+            vw.style.display = 'none';
+            lw.style.aspectRatio = '1/1';
+            lw.style.maxHeight = '480px';
+        }
+    }
+    plDrawVisionCanvas();
+    plDrawBwCanvas();
+}
+
+function plToggleMarkers() {
+    _plBw.showMarkers = !_plBw.showMarkers;
+    const btn = document.getElementById('pl-marker-btn');
+    if (btn) {
+        btn.textContent = _plBw.showMarkers ? '🎯 精准点标' : '⬜ 纯黑白图';
+        btn.className = 'g1-btn ' + (_plBw.showMarkers ? 'ghost' : 'primary');
+    }
+    plDrawBwCanvas();
+}
+
+function _plViewM() { return 12.0; } // 聚焦机器人周围 12m×12m（与 8770 黑白图对齐）
+
+function _plRobotPose() {
+    const nav = (_plBw.nav5020 && _plBw.nav5020.nav) ? _plBw.nav5020.nav : {};
+    const p = Array.isArray(nav.pose) ? nav.pose : [0, 0, 0];
+    return [Number(p[0] || 0), Number(p[1] || 0), Number(p[2] || 0) * Math.PI / 180];
+}
+
+// 黑白底图与实时探测点是机体系（中心=机器人，右=+X正前，上=+Y左）
+// 画线/路线是世界系，必须经过机器人当前 pose 双向转换，否则机身转头 180° 时画线会跑反
+function _plBodyToCanvas(cv, bx, by) {
+    const sc = cv.width / _plViewM();
+    return [cv.width / 2 + bx * sc, cv.height / 2 - by * sc];
+}
+
+function _plCanvasToWorld(cv, cx, cy) {
+    const half = _plViewM() / 2.0;
+    const bx = Math.max(-half, Math.min(half, ((cx / cv.width) - 0.5) * _plViewM()));
+    const by = Math.max(-half, Math.min(half, (0.5 - (cy / cv.height)) * _plViewM()));
+    return _plBodyToWorld(bx, by);
+}
+
+function _plWorldToCanvas(cv, wx, wy) {
+    const [bx, by] = _plWorldToBody(wx, wy);
+    return _plBodyToCanvas(cv, bx, by);
+}
+
+function _plEvPos(cv, e) {
+    const r = cv.getBoundingClientRect();
+    return [(e.clientX - r.left) * (cv.width / r.width), (e.clientY - r.top) * (cv.height / r.height)];
+}
+
+function plSetDrawTool(t) {
+    _plBw.tool = t;
+    ['free', 'poly', 'ko'].forEach((k) => {
+        const el = document.getElementById('pl-tool-' + k);
+        if (!el) return;
+        const on = (k === t) || (k === 'ko' && t === 'keepout');
+        el.className = 'g1-btn ' + (on ? 'primary' : 'ghost');
+    });
+    const tips = {
+        free: '📷 自由画线：在视觉画面地面上按住左键拖出路径，松手自动转 3D 航点并同步雷达校验',
+        poly: '📍 逐点连线：在视觉画面地面依次左键点击设置航点，机器人自主沿线寻路',
+        keepout: '🚫 划禁行区：请切换到「📡 雷达俯视划线」框选矩形禁行区',
+    };
+    _plSetText('pl-vision-tip', tips[t] || '');
+    _plSetText('pl-canvas-tip', tips[t] || '');
+}
+
+function plClearDraft() {
+    _plBw.draft = [];
+    _plBw.draftBody = [];
+    _plBw.parsed = [];
+    _plSetText('pl-nav-feedback', '已清除视觉画线草稿（机器人保持当前稳站，不原地踏步）');
+    plDrawVisionCanvas();
+    plDrawBwCanvas();
+}
+
+async function _plPreviewDraft() {
+    if (_plBw.draft.length < 2) { _plBw.parsed = []; return; }
+    try {
+        const r = await fetch('/api/nav/routes/parse', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ points: _plBw.draft })
+        });
+        const d = await r.json();
+        if (d.ok && d.waypoints) {
+            _plBw.parsed = d.waypoints;
+            _plSetText('pl-nav-feedback', `✓ 视觉虚拟线校验通过：${d.wp_count} 航点，总长 ${d.length_m} m（可点「沿视觉线自主寻路真走」或「稳步直走」）`);
+        } else if (d.errors) {
+            _plBw.parsed = [];
+            _plSetText('pl-nav-feedback', '⚠ 雷达地图提示：' + d.errors.join('；') + '（若前方画面实测空旷，可点「沿视觉线稳步直走(5012)」）');
+        }
+    } catch (e) {}
+    plDrawVisionCanvas();
+    plDrawBwCanvas();
+}
+
+function _plInitBwCanvasOnce() {
+    if (_plBw.inited) return;
+    const cv = document.getElementById('pl-bw-canvas');
+    const vcv = document.getElementById('pl-vision-canvas');
+    if (!cv && !vcv) return;
+    _plBw.inited = true;
+
+    // 1) 实时视觉画布鼠标划线（自动地面投影为机体系+世界系航点，并从脚下原点起连）
+    if (vcv) {
+        vcv.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            if (_plBw.tool === 'keepout') {
+                showToast('禁行区框选请在「📡 雷达俯视划线」视图操作', 'info');
+                return;
+            }
+            const [cx, cy] = _plEvPos(vcv, e);
+            const bp = _plVisionToBody(vcv, cx, cy);
+            const wp = _plBodyToWorld(bp[0], bp[1]);
+            const originW = _plBodyToWorld(0.0, 0.0);
+            _plBw.drawSource = 'vision';
+            if (_plBw.tool === 'free') {
+                _plBw.drawing = true;
+                _plBw.draftBody = [[0.0, 0.0], bp];
+                _plBw.draft = [originW, wp];
+                _plBw.parsed = [];
+                plDrawVisionCanvas();
+                plDrawBwCanvas();
+            } else if (_plBw.tool === 'poly') {
+                if (!_plBw.draft.length) {
+                    _plBw.draftBody = [[0.0, 0.0]];
+                    _plBw.draft = [originW];
+                }
+                _plBw.draftBody.push(bp);
+                _plBw.draft.push(wp);
+                _plPreviewDraft();
+                plDrawVisionCanvas();
+                plDrawBwCanvas();
+            }
+        });
+        vcv.addEventListener('mousemove', (e) => {
+            if (!(_plBw.drawing && _plBw.drawSource === 'vision' && _plBw.tool === 'free')) return;
+            const [cx, cy] = _plEvPos(vcv, e);
+            const bp = _plVisionToBody(vcv, cx, cy);
+            const lastB = _plBw.draftBody[_plBw.draftBody.length - 1];
+            if (!lastB || Math.hypot(bp[0] - lastB[0], bp[1] - lastB[1]) >= 0.10) {
+                _plBw.draftBody.push(bp);
+                _plBw.draft.push(_plBodyToWorld(bp[0], bp[1]));
+                plDrawVisionCanvas();
+                plDrawBwCanvas();
+            }
+        });
+    }
+
+    // 2) 激光雷达俯视画布鼠标划线/框选禁行区
+    if (cv) {
+        cv.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            const [cx, cy] = _plEvPos(cv, e);
+            const wp = _plCanvasToWorld(cv, cx, cy);
+            const bp = _plWorldToBody(wp[0], wp[1]);
+            _plBw.drawSource = 'lidar';
+            if (_plBw.tool === 'free') {
+                _plBw.drawing = true;
+                _plBw.draft = [wp];
+                _plBw.draftBody = [bp];
+                _plBw.parsed = [];
+                plDrawVisionCanvas();
+                plDrawBwCanvas();
+            } else if (_plBw.tool === 'poly') {
+                _plBw.draft.push(wp);
+                _plBw.draftBody.push(bp);
+                _plPreviewDraft();
+                plDrawVisionCanvas();
+                plDrawBwCanvas();
+            } else if (_plBw.tool === 'keepout') {
+                _plBw.koStart = wp;
+                _plBw.koDrag = wp;
+                plDrawBwCanvas();
+            }
+        });
+        cv.addEventListener('mousemove', (e) => {
+            const [cx, cy] = _plEvPos(cv, e);
+            const wp = _plCanvasToWorld(cv, cx, cy);
+            if (_plBw.drawing && _plBw.drawSource === 'lidar' && _plBw.tool === 'free') {
+                const last = _plBw.draft[_plBw.draft.length - 1];
+                if (!last || Math.hypot(wp[0] - last[0], wp[1] - last[1]) >= 0.08) {
+                    _plBw.draft.push(wp);
+                    _plBw.draftBody.push(_plWorldToBody(wp[0], wp[1]));
+                    plDrawVisionCanvas();
+                    plDrawBwCanvas();
+                }
+            } else if (_plBw.koStart && _plBw.tool === 'keepout') {
+                _plBw.koDrag = wp;
+                plDrawBwCanvas();
+            }
+        });
+    }
+
+    window.addEventListener('mouseup', async () => {
+        if (_plBw.drawing && _plBw.tool === 'free') {
+            _plBw.drawing = false;
+            await _plPreviewDraft();
+        }
+        if (_plBw.koStart && _plBw.koDrag && _plBw.tool === 'keepout') {
+            const a = _plBw.koStart, b = _plBw.koDrag;
+            _plBw.koStart = null; _plBw.koDrag = null;
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.15) {
+                await plNavAction('keepout', {
+                    action: 'add', type: 'rect',
+                    x0: a[0], y0: a[1], x1: b[0], y1: b[1],
+                    name: '禁行区_' + ((_plBw.nav5020.keepouts || []).length + 1),
+                });
+            }
+            plDrawBwCanvas();
+        }
+    });
+
+    // 持续拉取实时摄像头画面（~3.3Hz）+ 黑白雷达探测图（~1.25Hz，降低 5011/8770 并发压力）
+    setInterval(plPollVisionCam, 300);
+    setInterval(plPollBwLidar, 800);
+    plPollVisionCam();
+    plPollBwLidar();
+}
+
+function plPollVisionCam() {
+    const sec = document.getElementById('tab-planner');
+    if (!sec || sec.classList.contains('hidden')) return;
+    if (_plBw.viewMode !== 'vision' || _plBw.camBusy) return;
+    _plBw.camBusy = true;
+    const img = new Image();
+    img.onload = () => {
+        _plBw.camImg = img;
+        _plBw.camLoaded = true;
+        _plBw.camBusy = false;
+        plDrawVisionCanvas();
+    };
+    img.onerror = () => {
+        // 兜底尝试 5020 视觉桥截图
+        const fb = new Image();
+        fb.onload = () => { _plBw.camImg = fb; _plBw.camLoaded = true; _plBw.camBusy = false; plDrawVisionCanvas(); };
+        fb.onerror = () => { _plBw.camBusy = false; plDrawVisionCanvas(); };
+        fb.src = '/api/nav/vision.jpg?t=' + Date.now();
+    };
+    img.src = '/api/sensors/video.jpg?t=' + Date.now();
+}
+
+function plDrawVisionCanvas() {
+    const cv = document.getElementById('pl-vision-canvas');
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const w = cv.width, h = cv.height;
+
+    // 1) 实时摄像头底图
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, w, h);
+    if (_plBw.camLoaded && _plBw.camImg.naturalWidth > 0) {
+        ctx.drawImage(_plBw.camImg, 0, 0, w, h);
+    } else {
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('正在接入机器人头部实时视觉画面…', w / 2, h / 2);
+        ctx.textAlign = 'left';
+    }
+
+    // 2) 地面透视距离标尺（1m / 2m / 3m / 4m + 机身通行宽度 ±0.30m 引导线）
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    for (const d of [1.0, 2.0, 3.0, 4.0]) {
+        const pL = _plBodyToVision(cv, d, 0.85);
+        const pR = _plBodyToVision(cv, d, -0.85);
+        if (pL && pR) {
+            ctx.beginPath(); ctx.moveTo(pL[0], pL[1]); ctx.lineTo(pR[0], pR[1]); ctx.stroke();
+            ctx.fillStyle = 'rgba(15,23,42,0.65)';
+            ctx.fillRect(pR[0] - 32, pR[1] - 12, 32, 14);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = 'bold 10px sans-serif';
+            ctx.fillText(d.toFixed(0) + 'm', pR[0] - 26, pR[1] - 2);
+        }
+    }
+    // 机身通道左右边线（±0.28m）
+    ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+    for (const yOff of [-0.28, 0.28]) {
+        const p0 = _plBodyToVision(cv, 0.85, yOff);
+        const p1 = _plBodyToVision(cv, 4.0, yOff);
+        if (p0 && p1) {
+            ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+        }
+    }
+    ctx.restore();
+
+    // 3) 机器人自主寻路/动态绕障路径（5020 nav.path 反投影回视觉画面：绿色/橙色）
+    const nav = (_plBw.nav5020 && _plBw.nav5020.nav) ? _plBw.nav5020.nav : {};
+    if (Array.isArray(nav.path) && nav.path.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = nav.detour_active ? '#f59e0b' : '#22c55e';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([8, 4]);
+        ctx.beginPath();
+        let started = false;
+        for (const wp of nav.path) {
+            const [bx, by] = _plWorldToBody(wp[0], wp[1]);
+            const vp = _plBodyToVision(cv, bx, by);
+            if (!vp) continue;
+            if (!started) { ctx.moveTo(vp[0], vp[1]); started = true; } else ctx.lineTo(vp[0], vp[1]);
+        }
+        if (started) ctx.stroke();
+        ctx.restore();
+    }
+
+    // 4) 用户在视觉画面上画出的虚拟线（发光青色 + 航点距离标注）
+    const dpts = _plBw.parsed.length >= 2 ? _plBw.parsed : _plBw.draft;
+    if (dpts.length >= 1) {
+        const vpts = [];
+        let totLen = 0.0;
+        for (let i = 0; i < dpts.length; i++) {
+            if (i > 0) totLen += Math.hypot(dpts[i][0] - dpts[i - 1][0], dpts[i][1] - dpts[i - 1][1]);
+            const [bx, by] = _plWorldToBody(dpts[i][0], dpts[i][1]);
+            const vp = _plBodyToVision(cv, Math.max(0.72, bx), by);
+            if (vp) vpts.push({ x: vp[0], y: vp[1], bx, by, dist: totLen, idx: i });
+        }
+        if (vpts.length >= 2) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(6,182,212,0.35)';
+            ctx.lineWidth = 10;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            vpts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+            ctx.stroke();
+
+            ctx.strokeStyle = '#22d3ee';
+            ctx.lineWidth = 3.5;
+            ctx.beginPath();
+            vpts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+            ctx.stroke();
+
+            vpts.forEach((p, i) => {
+                ctx.fillStyle = (i === vpts.length - 1) ? '#ef4444' : (i === 0 ? '#22c55e' : '#06b6d4');
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath(); ctx.arc(p.x, p.y, i === vpts.length - 1 ? 6 : 4, 0, Math.PI * 2);
+                ctx.fill(); ctx.stroke();
+            });
+            const endP = vpts[vpts.length - 1];
+            const tag = `视觉目标 ${totLen.toFixed(2)}m (${endP.bx.toFixed(1)}, ${endP.by >= 0 ? '+' : ''}${endP.by.toFixed(1)})`;
+            ctx.font = 'bold 11px sans-serif';
+            const tw = ctx.measureText(tag).width + 10;
+            const tx = Math.max(6, Math.min(w - tw - 6, endP.x - tw / 2));
+            const ty = Math.max(20, endP.y - 12);
+            ctx.fillStyle = 'rgba(15,23,42,0.85)';
+            ctx.fillRect(tx, ty - 14, tw, 18);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillText(tag, tx + 5, ty - 1);
+            ctx.restore();
+        }
+    }
+
+    // 5) 近距雷达障碍警示徽标（在视觉画面右上角实时提示最近障碍物距离）
+    const det = _plBw.det;
+    if (det && det.objects && det.objects.length) {
+        const near = det.objects[0];
+        const col = near.threat === 'STOP' ? '#dc2626' : (near.threat === 'CAUTION' ? '#d97706' : '#0f766e');
+        const txt = `雷达最近: ${near.category_cn} ${Number(near.dist_m).toFixed(2)}m [${near.dir}]`;
+        ctx.save();
+        ctx.font = 'bold 11px sans-serif';
+        const tw = ctx.measureText(txt).width + 14;
+        ctx.fillStyle = 'rgba(15,23,42,0.82)';
+        ctx.fillRect(w - tw - 8, 8, tw, 22);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(w - tw - 8, 8, tw, 22);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(txt, w - tw - 1, 23);
+        ctx.restore();
+    }
+}
+
+async function plWalkVisualDirect(dry) {
+    // 把视觉画出的折线（机体系坐标）转换为 5012 官方稳步闭环段（原地IMU转向 + IMU保向直行 + 0.45m雷达停障）
+    let bpts = (_plBw.draftBody && _plBw.draftBody.length >= 2) ? _plBw.draftBody : [];
+    if (bpts.length < 2) {
+        const wpts = _plBw.parsed.length >= 2 ? _plBw.parsed : _plBw.draft;
+        if (wpts.length < 2) { showToast('请先在视觉画面上用鼠标画一条虚拟线', 'error'); return; }
+        bpts = wpts.map((p) => _plWorldToBody(p[0], p[1]));
+    }
+    // 抽稀成简洁拐点（段长 ≥ 0.35m）
+    const simp = [bpts[0]];
+    for (let i = 1; i < bpts.length; i++) {
+        const prev = simp[simp.length - 1];
+        if (Math.hypot(bpts[i][0] - prev[0], bpts[i][1] - prev[1]) >= 0.35 || i === bpts.length - 1) {
+            simp.push(bpts[i]);
+        }
+    }
+    const steps = [];
+    let curHeading = 0.0;
+    let totalDist = 0.0;
+    for (let i = 1; i < simp.length; i++) {
+        const dx = simp[i][0] - simp[i - 1][0];
+        const dy = simp[i][1] - simp[i - 1][1];
+        const segD = Math.hypot(dx, dy);
+        if (segD < 0.15) continue;
+        const tgtH = Math.atan2(dy, dx);
+        let dAng = tgtH - curHeading;
+        while (dAng > Math.PI) dAng -= 2 * Math.PI;
+        while (dAng < -Math.PI) dAng += 2 * Math.PI;
+        const deg = Math.round(Math.abs(dAng) * 180 / Math.PI);
+        if (deg >= 8) {
+            steps.push({
+                type: 'turn',
+                label: `视觉转向 ${dAng > 0 ? '左' : '右'} ${deg}°`,
+                direction: dAng > 0 ? 'left' : 'right',
+                deg: Math.min(180, deg),
+                omega: 0.60,
+            });
+            steps.push({ type: 'wait', label: '停稳 0.8s', sec: 0.8 });
+        }
+        const walkD = Number(Math.min(3.8, segD).toFixed(2));
+        steps.push({
+            type: 'move',
+            label: `沿视觉线稳步前进 ${walkD}m`,
+            direction: 'forward',
+            dist_m: walkD,
+            speed: 0.34,
+        });
+        steps.push({ type: 'wait', label: '停稳 0.8s', sec: 0.8 });
+        curHeading = tgtH;
+        totalDist += walkD;
+    }
+    if (!steps.length) { showToast('画线太短（需 ≥ 0.2m），请重新在地面画线', 'error'); return; }
+    if (!dry && !confirm(`确认让机器人沿视觉画线稳步直走（共 ${totalDist.toFixed(2)}m，${steps.length} 步）？\n\n启用：官方标准 1.2× 步态 + 200Hz IMU 航向保持 + 激光雷达 0.45m 遇障自动停步`)) return;
+    _plSetText('pl-nav-feedback', `⏳ 已下发视觉画线直走（总长 ${totalDist.toFixed(2)}m）…`);
+    try {
+        const r = await fetch('/api/robot/plan/run', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: `视觉画线稳步走(${totalDist.toFixed(1)}m)`, steps, dry: !!dry, ensure_gait: true })
+        });
+        const d = await r.json();
+        _plSetText('pl-nav-feedback', (d.ok ? '✓ ' : '⚠ ') + (d.msg || ''));
+        showToast(d.msg || (d.ok ? '已开始沿视觉线行走' : '下发失败'), d.ok ? 'success' : 'error');
+        refreshRobotPlanner(false);
+    } catch (e) {
+        _plSetText('pl-nav-feedback', '✗ 视觉直走失败：' + e);
+    }
+}
+
+async function plPollBwLidar() {
+    const sec = document.getElementById('tab-planner');
+    if (!sec || sec.classList.contains('hidden')) return;
+    try {
+        const r = await fetch('/api/lidar/detections', { cache: 'no-store' });
+        if (r.ok) {
+            const det = await r.json();
+            _plBw.det = det;
+            _plRenderDetections(det);
+        }
+    } catch (e) {}
+    const img = new Image();
+    img.onload = () => { _plBw.bwImg = img; _plBw.bwLoaded = true; plDrawBwCanvas(); };
+    img.src = '/api/lidar/map_bw.png?t=' + Date.now();
+}
+
+function _plRenderDetections(det) {
+    if (!det) return;
+    const vd = document.getElementById('pl-detect-verdict');
+    if (vd) {
+        vd.style.background = '#1e293b';
+        vd.style.color = '#f8fafc';
+        vd.style.border = '1px solid #334155';
+        const icon = det.robot_can_see ? (det.stop_count > 0 ? '⛔ ' : '✅ ') : '⚠ ';
+        vd.textContent = icon + (det.verdict || '等待点云') +
+            `（原始 ${det.raw_points || 0} 点 / 障碍 ${det.obstacle_points || 0} 点 / ${det.detected_count || 0} 目标）`;
+    }
+    const dl = document.getElementById('pl-detect-list');
+    if (dl) {
+        const objs = det.objects || [];
+        if (!objs.length) {
+            dl.innerHTML = '<span class="text-slate-400">量程内未检测到明显障碍物聚类</span>';
+        } else {
+            dl.innerHTML = objs.slice(0, 8).map((o) => {
+                const col = o.threat === 'STOP' ? '#dc2626' : (o.threat === 'CAUTION' ? '#d97706' : '#2563eb');
+                const nxy = Array.isArray(o.near_xy) ? o.near_xy : [o.cx || 0, o.cy || 0];
+                return `<div style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px solid #e2e8f0">
+                    <span style="color:${col};font-weight:600">#${o.id} ${o.category_cn} [${o.dir} ${o.angle_deg > 0 ? '+' : ''}${o.angle_deg}°]</span>
+                    <span style="font-variant-numeric:tabular-nums">距 <b>${Number(o.dist_m).toFixed(2)}m</b> · 点(${Number(nxy[0]).toFixed(2)}, ${Number(nxy[1]).toFixed(2)}) · ${Math.round((o.confidence || 0) * 100)}%</span>
+                </div>`;
+            }).join('');
+        }
+    }
+}
+
+function plDrawBwCanvas() {
+    const cv = document.getElementById('pl-bw-canvas');
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const w = cv.width, h = cv.height;
+    const sc = w / _plViewM();
+    const cx = w / 2, cy = h / 2;
+
+    // 1) 黑白底图（浅灰=未知，白=可走，黑=障碍）
+    ctx.fillStyle = '#c8ccd2';
+    ctx.fillRect(0, 0, w, h);
+    if (_plBw.bwLoaded && _plBw.bwImg.naturalWidth > 0) {
+        // 8770 地图 24m×24m，居中裁切 12m×12m 以放大细节
+        const iw = _plBw.bwImg.naturalWidth, ih = _plBw.bwImg.naturalHeight;
+        ctx.imageSmoothingEnabled = false;
+        if (iw >= 400 && ih >= 400) {
+            ctx.drawImage(_plBw.bwImg, iw * 0.25, ih * 0.25, iw * 0.5, ih * 0.5, 0, 0, w, h);
+        } else {
+            ctx.drawImage(_plBw.bwImg, 0, 0, w, h);
+        }
+    }
+
+    // 2) 1m 参考网格 + 坐标轴（机体系：右=正前 +X，上=左侧 +Y）
+    ctx.strokeStyle = 'rgba(15,23,42,0.12)';
+    ctx.lineWidth = 1;
+    for (let m = -6; m <= 6; m++) {
+        const [gx, gy] = _plBodyToCanvas(cv, m, m);
+        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    }
+
+    // 3) 停障圈 0.55m（红）+ 警戒圈 1.20m（橙）
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(220,38,38,0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(cx, cy, 0.55 * sc, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(217,119,6,0.65)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(cx, cy, 1.20 * sc, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+
+    // 4) 精准小位置障碍标注（实时探测点是机体系，直接贴合黑白底图）
+    const det = _plBw.det;
+    if (_plBw.showMarkers && det && det.objects) {
+        const placedTags = [];
+        for (const obj of det.objects) {
+            const nxy = Array.isArray(obj.near_xy) ? obj.near_xy : [obj.cx || 0, obj.cy || 0];
+            const [nx, ny] = _plBodyToCanvas(cv, nxy[0], nxy[1]);
+            const col = obj.threat === 'STOP' ? '#dc2626' : (obj.threat === 'CAUTION' ? '#ea580c' : '#2563eb');
+            const isWall = !!obj.is_wall || obj.category === 'wall_or_large';
+            ctx.save();
+
+            // 仅对紧凑独立小障碍（≤0.9m）画紧贴实体的细小外框；墙体/大边界不画大框，只标最近精准点
+            if (!isWall && Array.isArray(obj.bbox)) {
+                const [bx0, by0, bx1, by1] = obj.bbox;
+                const [px0, py0] = _plBodyToCanvas(cv, bx0, by1);
+                const [px1, py1] = _plBodyToCanvas(cv, bx1, by0);
+                const rw = Math.max(6, px1 - px0), rh = Math.max(6, py1 - py0);
+                if (rw <= 48 && rh <= 48) {
+                    ctx.strokeStyle = col;
+                    ctx.lineWidth = obj.threat === 'STOP' ? 1.8 : 1.2;
+                    ctx.strokeRect(px0, py0, rw, rh);
+                }
+            }
+
+            // 在真实最近障碍点打一枚精准小红/橙/蓝圆点
+            const dotR = obj.threat === 'STOP' ? 4.5 : (obj.threat === 'CAUTION' ? 3.8 : 3.0);
+            ctx.beginPath();
+            ctx.arc(nx, ny, dotR + 1.4, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(nx, ny, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = col;
+            ctx.fill();
+
+            // 极简短标签：仅标近距关键目标（≤2.6m 或前 6 个），自动避让不互相重叠
+            const showTag = (obj.threat === 'STOP' || obj.threat === 'CAUTION' || obj.id <= 6);
+            if (showTag) {
+                const tag = `#${obj.id} ${Number(obj.dist_m).toFixed(2)}m`;
+                ctx.font = 'bold 10px sans-serif';
+                const tw = ctx.measureText(tag).width + 6;
+                const th = 13;
+                let tx = nx + 6, ty = ny - 6;
+                if (tx + tw > w - 4) tx = nx - tw - 6;
+                if (ty < th + 2) ty = ny + th + 4;
+                const clash = placedTags.some((p) =>
+                    Math.abs(p[0] - tx) < (tw + p[2]) * 0.48 && Math.abs(p[1] - ty) < 13
+                );
+                if (!clash) {
+                    placedTags.push([tx, ty, tw]);
+                    ctx.fillStyle = 'rgba(255,255,255,0.90)';
+                    ctx.fillRect(tx, ty - th + 2, tw, th);
+                    ctx.strokeStyle = col;
+                    ctx.lineWidth = 0.8;
+                    ctx.strokeRect(tx, ty - th + 2, tw, th);
+                    ctx.fillStyle = col;
+                    ctx.fillText(tag, tx + 3, ty - 1);
+                }
+            }
+            ctx.restore();
+        }
+    }
+
+    // 5) 禁行区
+    const nav5020 = _plBw.nav5020 || {};
+    for (const z of (nav5020.keepouts || [])) {
+        if (z.type !== 'rect') continue;
+        const [x0, y0] = _plWorldToCanvas(cv, z.x0, z.y0);
+        const [x1, y1] = _plWorldToCanvas(cv, z.x1, z.y1);
+        ctx.fillStyle = 'rgba(239,68,68,0.28)';
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+        ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    }
+    if (_plBw.koStart && _plBw.koDrag) {
+        const [x0, y0] = _plWorldToCanvas(cv, _plBw.koStart[0], _plBw.koStart[1]);
+        const [x1, y1] = _plWorldToCanvas(cv, _plBw.koDrag[0], _plBw.koDrag[1]);
+        ctx.strokeStyle = '#ef4444';
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+        ctx.setLineDash([]);
+    }
+
+    // 6) 已存路线（1→6）
+    const colors = ['#16a34a', '#0284c7', '#7c3aed', '#db2777', '#ca8a04', '#ea580c'];
+    (nav5020.routes || []).forEach((rt, idx) => {
+        const wps = rt.waypoints || [];
+        if (wps.length < 2) return;
+        const col = colors[idx % colors.length];
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = _plBw.queue.includes(rt.id) ? 3 : 1.6;
+        ctx.beginPath();
+        wps.forEach((p, i) => {
+            const [px, py] = _plWorldToCanvas(cv, p[0], p[1]);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        const [sx, sy] = _plWorldToCanvas(cv, wps[0][0], wps[0][1]);
+        ctx.fillStyle = col;
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(rt.name || rt.id, sx + 4, sy - 4);
+        ctx.restore();
+    });
+
+    // 7) 实时动态绕障/执行路径
+    const nav = nav5020.nav || {};
+    if (Array.isArray(nav.path) && nav.path.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = nav.detour_active ? '#f59e0b' : '#16a34a';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 3]);
+        ctx.beginPath();
+        nav.path.forEach((p, i) => {
+            const [px, py] = _plWorldToCanvas(cv, p[0], p[1]);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    // 8) 鼠标画线草稿（青色）
+    const dpts = _plBw.parsed.length >= 2 ? _plBw.parsed : _plBw.draft;
+    if (dpts.length >= 1) {
+        ctx.save();
+        ctx.strokeStyle = '#0891b2';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        dpts.forEach((p, i) => {
+            const [px, py] = _plWorldToCanvas(cv, p[0], p[1]);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        dpts.forEach((p, i) => {
+            const [px, py] = _plWorldToCanvas(cv, p[0], p[1]);
+            ctx.fillStyle = i === 0 ? '#16a34a' : (i === dpts.length - 1 ? '#dc2626' : '#06b6d4');
+            ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
+        });
+        ctx.restore();
+    }
+
+    // 9) 机器人中心朝向箭头（黑白图为机体系，机器人恒居中心朝右 +X 正前方）
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = '#2563eb';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(12, 0); ctx.lineTo(-7, -6); ctx.lineTo(-4, 0); ctx.lineTo(-7, 6);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+}
+
+function plUpdatePatrolConsole(nav5020, det) {
+    _plInitBwCanvasOnce();
+    _plBw.nav5020 = nav5020 || {};
+    if (det) { _plBw.det = det; _plRenderDetections(det); }
+    const voice = (nav5020 && nav5020.voice) ? nav5020.voice : { voice_enabled: false };
+    _plBw.voiceEnabled = !!voice.voice_enabled;
+    const vb = document.getElementById('pl-voice-btn');
+    if (vb) {
+        vb.textContent = _plBw.voiceEnabled
+            ? '🔊 语音：已开启'
+            : `🔇 语音：已静音（默认·已拦${voice.n_suppressed || 0}）`;
+        vb.className = 'g1-btn ' + (_plBw.voiceEnabled ? 'primary' : 'ghost');
+    }
+    const patrol = (nav5020 && nav5020.patrol) ? nav5020.patrol : {};
+    const ck = patrol.checkpoint;
+    const ckEl = document.getElementById('pl-ckpt-bar');
+    if (ckEl) {
+        if (patrol.has_checkpoint && ck) {
+            ckEl.textContent = `断点可续跑：[${(ck.queue || []).join(' → ')}] 第 ${(ck.route_idx || 0) + 1} 段 航点 #${(ck.wp_idx || 0) + 1}（${ck.reason || ck.status}）`;
+        } else {
+            ckEl.textContent = '断点状态：无未完成断点';
+        }
+    }
+    _plRenderRouteList((nav5020 && nav5020.routes) || []);
+    plDrawVisionCanvas();
+    plDrawBwCanvas();
+}
+
+function _plRenderRouteList(routes) {
+    const box = document.getElementById('pl-route-list');
+    if (!box) return;
+    if (!routes.length) {
+        box.innerHTML = '<div class="g1-sub">暂无已存路线：请在左侧黑白图上用滑鼠画线并点「💾 存为路线」。</div>';
+        return;
+    }
+    const byId = {};
+    routes.forEach((r) => { byId[r.id] = r; });
+    _plBw.queue = _plBw.queue.filter((id) => Boolean(byId[id]));
+    const ordered = [..._plBw.queue.map((id) => byId[id]), ...routes.filter((r) => !_plBw.queue.includes(r.id))];
+    box.innerHTML = ordered.map((r) => {
+        const qi = _plBw.queue.indexOf(r.id);
+        const chk = qi >= 0 ? 'checked' : '';
+        const tag = qi >= 0 ? `<span class="g1-badge" style="background:#dcfce7;color:#166534">#${qi + 1}</span>` : '';
+        return `<div class="motion-row" style="cursor:default;padding:6px 8px">
+            <input type="checkbox" ${chk} onchange="plToggleRouteQueue('${r.id}')">
+            ${tag}
+            <div class="nm">${r.name || r.id}</div>
+            <div class="meta">${(r.waypoints || []).length}点·${r.length_m || 0}m</div>
+            <div class="act">
+                <button type="button" onclick="plMoveRouteQueue('${r.id}',-1)">↑</button>
+                <button type="button" onclick="plMoveRouteQueue('${r.id}',1)">↓</button>
+                <button type="button" class="del" onclick="plDeleteSavedRoute('${r.id}')">删</button>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function plToggleRouteQueue(id) {
+    const i = _plBw.queue.indexOf(id);
+    if (i >= 0) _plBw.queue.splice(i, 1); else _plBw.queue.push(id);
+    _plRenderRouteList((_plBw.nav5020 && _plBw.nav5020.routes) || []);
+    plDrawBwCanvas();
+}
+function plMoveRouteQueue(id, dir) {
+    const i = _plBw.queue.indexOf(id);
+    if (i < 0) return;
+    const j = i + dir;
+    if (j < 0 || j >= _plBw.queue.length) return;
+    const t = _plBw.queue[i]; _plBw.queue[i] = _plBw.queue[j]; _plBw.queue[j] = t;
+    _plRenderRouteList((_plBw.nav5020 && _plBw.nav5020.routes) || []);
+}
+async function plDeleteSavedRoute(id) {
+    if (!confirm('删除路线 ' + id + '？')) return;
+    _plBw.queue = _plBw.queue.filter((x) => x !== id);
+    await plNavAction('routes/delete', { id });
+}
+
+async function plToggleVoice() {
+    await plNavAction('voice', { enabled: !_plBw.voiceEnabled });
+}
+async function plSaveDraftRoute() {
+    const pts = _plBw.parsed.length >= 2 ? _plBw.parsed : _plBw.draft;
+    if (pts.length < 2) { showToast('请先在左侧黑白图上用滑鼠画一条虚拟线', 'error'); return; }
+    const n = ((_plBw.nav5020 && _plBw.nav5020.routes) || []).length + 1;
+    const rid = prompt('输入路线名称/编号（如 route_1 ~ route_6）：', 'route_' + n);
+    if (!rid) return;
+    const r = await fetch('/api/nav/routes/save', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: rid, name: rid, points: pts, parse: true, check_map: false })
+    });
+    const d = await r.json();
+    if (d.ok && d.route) {
+        if (!_plBw.queue.includes(d.route.id)) _plBw.queue.push(d.route.id);
+        plClearDraft();
+        showToast('路线已保存：' + d.route.id, 'success');
+        refreshRobotPlanner(false);
+    } else {
+        showToast(d.msg || '保存失败', 'error');
+    }
+}
+async function plWalkDraft(dry) {
+    const pts = _plBw.parsed.length >= 2 ? _plBw.parsed : _plBw.draft;
+    if (pts.length < 2) { showToast('请先在黑白图上画一条虚拟线', 'error'); return; }
+    if (!dry && !confirm('二次确认：让真机沿当前虚拟线以官方温和走跑小步态行走？（暂停时保持走跑态稳站不切模式）')) return;
+    await plNavAction('patrol/walk_line', { points: pts, dry: !!dry, confirm_live: !dry });
+}
+async function plStartQueuePatrol(dry) {
+    const allIds = ((_plBw.nav5020 && _plBw.nav5020.routes) || []).map((r) => r.id);
+    const q = _plBw.queue.length ? _plBw.queue : allIds;
+    if (!q.length) { showToast('请先保存并勾选至少一条路线', 'error'); return; }
+    if (!dry && !confirm(`二次确认：真走执行路线队列 [${q.join(' → ')}]？（官方温和走跑步态，暂停保持稳站不切模式）`)) return;
+    const loopMode = document.getElementById('pl-loop-mode')?.value || 'once';
+    await plNavAction('patrol/start', { queue: q, loop_mode: loopMode, dry: !!dry, confirm_live: !dry });
+}
+async function plPauseAndCkpt() {
+    await plNavAction('patrol/pause', { reason: '主控台暂停并存断点（保持走跑态稳站，未切模式）' });
+}
+async function plResumeCkpt(dry) {
+    if (!dry && !confirm('二次确认：从断点恢复【真走执行】？')) return;
+    await plNavAction('patrol/resume', { dry: !!dry, confirm_live: !dry });
+}
+async function plEnsureLidarStudio() {
+    try {
+        const r = await fetch('/api/lidar/studio/start', { method: 'POST' });
+        const d = await r.json();
+        showToast(d.msg || '黑白探测站已检查', d.ok ? 'success' : 'error');
+        plPollBwLidar();
+    } catch (e) { showToast('启动 8770 失败：' + e, 'error'); }
+}
+
+async function plNavSendGoal() {
+    const x = Number(document.getElementById('pl-goal-x')?.value || 0);
+    const y = Number(document.getElementById('pl-goal-y')?.value || 0);
+    const name = (document.getElementById('pl-goal-name')?.value || '').trim() || `(${x},${y})`;
+    if (!confirm(`确认派发避障导航目标「${name}」(${x}, ${y})？`)) return;
+    await plNavAction('goal', { x, y, name });
+}
+
+async function plNavSendRoute() {
+    const raw = (document.getElementById('pl-route-text')?.value || '').trim();
+    const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const points = [];
+    for (let i = 0; i < lines.length; i++) {
+        const parts = lines[i].split(/[,，\s]+/).filter(Boolean);
+        if (parts.length < 2) {
+            showToast(`第 ${i + 1} 行格式应为：点名,x,y`, 'error');
+            return;
+        }
+        const hasName = isNaN(Number(parts[0]));
+        const nm = hasName ? parts[0] : `航点${i + 1}`;
+        const x = Number(hasName ? parts[1] : parts[0]);
+        const y = Number(hasName ? parts[2] : parts[1]);
+        if (isNaN(x) || isNaN(y)) {
+            showToast(`第 ${i + 1} 行坐标不是数字`, 'error');
+            return;
+        }
+        points.push({ name: nm, x, y });
+    }
+    if (!points.length) { showToast('请输入至少一个航点', 'error'); return; }
+    if (!confirm(`确认派发 ${points.length} 个航点的避障路线？`)) return;
+    await plNavAction('route', { points });
+}
+
+// =====================================================================
+// 区块 2：键盘 + 鼠标摇杆操控（WASD/方向键/Q-E + 拖拽圆盘，松手即停）
+// =====================================================================
+let _plControlMode = 'btn';   // 'btn' | 'km'
+let _plKmActiveDir = '';
+let _plKmActiveKey = '';
+let _plKmMouseDragging = false;
+let _plKmBound = false;
+
+const _PL_KEY_MAP = {
+    KeyW: 'forward', ArrowUp: 'forward',
+    KeyS: 'backward', ArrowDown: 'backward',
+    KeyA: 'turn_left', ArrowLeft: 'turn_left',
+    KeyD: 'turn_right', ArrowRight: 'turn_right',
+    KeyQ: 'left',
+    KeyE: 'right',
+};
+
+function _plIsTypingEl(el) {
+    if (!el) return false;
+    const tag = (el.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+}
+
+function _plSetKeycapHighlight(dir, on) {
+    document.querySelectorAll('#pl-km-pad .pl-keycap[data-km-dir]').forEach(btn => {
+        if (!dir || btn.dataset.kmDir === dir) {
+            btn.classList.toggle('active', !!on && btn.dataset.kmDir === dir);
+        }
+    });
+}
+
+function plSetControlMode(mode) {
+    _plControlMode = mode === 'km' ? 'km' : 'btn';
+    const isKm = _plControlMode === 'km';
+    const btnPad = document.getElementById('pl-btn-pad');
+    const kmPad = document.getElementById('pl-km-pad');
+    const holdWrap = document.getElementById('pl-km-hold-wrap');
+    const tabBtn = document.getElementById('pl-mode-btn');
+    const tabKm = document.getElementById('pl-mode-km');
+    if (btnPad) btnPad.classList.toggle('hidden', isKm);
+    if (kmPad) kmPad.classList.toggle('hidden', !isKm);
+    if (holdWrap) holdWrap.classList.toggle('hidden', !isKm);
+    if (tabBtn) {
+        tabBtn.style.background = isKm ? 'transparent' : '#fff';
+        tabBtn.style.color = isKm ? '#64748b' : '#0f172a';
+        tabBtn.style.boxShadow = isKm ? 'none' : '0 1px 2px rgba(15,23,42,.08)';
+    }
+    if (tabKm) {
+        tabKm.style.background = isKm ? '#fff' : 'transparent';
+        tabKm.style.color = isKm ? '#0f172a' : '#64748b';
+        tabKm.style.boxShadow = isKm ? '0 1px 2px rgba(15,23,42,.08)' : 'none';
+    }
+    if (isKm) {
+        _plKmEnsureBound();
+        _plSetText('pl-step-feedback', '⌨️ 键鼠操控已就绪：按住 W/A/S/D/方向键 或拖拽右侧摇杆移动，松手即停');
+    } else {
+        if (_plKmActiveDir) _plKmStopNow('切回按钮点动');
+        _plSetText('pl-step-feedback', '已切回按钮点动模式');
+    }
+}
+
+async function _plKmStartDir(direction, customSpeed, customOmega) {
+    const dry = !!(document.getElementById('pl-step-dry') && document.getElementById('pl-step-dry').checked);
+    const hold = !!(document.getElementById('pl-km-hold') && document.getElementById('pl-km-hold').checked);
+    const baseV = Math.max(0.18, Math.min(0.46, Number(document.getElementById('pl-step-v')?.value || 0.34)));
+    const baseW = Math.max(0.26, Math.min(0.78, Number(document.getElementById('pl-step-w')?.value || 0.55)));
+    const spd = Math.max(0.18, Math.min(0.46, Number(customSpeed || baseV)));
+    const om = Math.max(0.26, Math.min(0.78, Number(customOmega || baseW)));
+    const dist = hold ? 1.5 : Math.max(0.2, Math.min(2.5, Number(document.getElementById('pl-step-dist')?.value || 0.6)));
+    const deg = hold ? 120 : Math.max(15, Math.min(180, Number(document.getElementById('pl-step-deg')?.value || 45)));
+
+    _plKmActiveDir = direction;
+    _plSetKeycapHighlight(direction, true);
+    _plSetText('pl-step-feedback', `⌨️ ${direction}${dry ? ' (干跑)' : ''} | v=${spd.toFixed(2)} w=${om.toFixed(2)}${hold ? ' · 松手即停' : ''}`);
+    try {
+        const r = await fetch('/api/robot/move_step', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ direction, dist_m: dist, deg, speed: spd, omega: om, dry })
+        });
+        const d = await r.json();
+        if (!d.ok) {
+            _plSetText('pl-step-feedback', '⚠ ' + (d.msg || '执行失败'));
+            if (d.estop_latched) _plKmStopNow('急停锁定中');
+        }
+    } catch (e) {
+        _plSetText('pl-step-feedback', '✗ 请求失败：' + e);
+    }
+}
+
+async function _plKmStopNow(reason) {
+    _plKmActiveDir = '';
+    _plKmActiveKey = '';
+    _plSetKeycapHighlight('', false);
+    const knob = document.getElementById('pl-mouse-knob');
+    if (knob) knob.style.transform = 'translate(-50%,-50%)';
+    const ro = document.getElementById('pl-mouse-readout');
+    if (ro) ro.textContent = '按住拖拽操控 · 滚轮调速';
+    try {
+        await fetch('/api/robot/plan/stop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+        });
+        _plSetText('pl-step-feedback', '■ 已停步' + (reason ? `（${reason}）` : ''));
+    } catch (e) {
+        _plSetText('pl-step-feedback', '■ 已释放控制（动作桥未连接）');
+    }
+}
+
+function _plKmKeyDown(e) {
+    if (_plControlMode !== 'km' || currentTab !== 'planner') return;
+    if (_plIsTypingEl(document.activeElement)) return;
+    if (e.code === 'Space') {
+        e.preventDefault();
+        _plKmStopNow('空格停步');
+        return;
+    }
+    const dir = _PL_KEY_MAP[e.code];
+    if (!dir) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (_plKmActiveKey === e.code && _plKmActiveDir === dir) return;
+    _plKmActiveKey = e.code;
+    _plKmStartDir(dir);
+}
+
+function _plKmKeyUp(e) {
+    if (_plControlMode !== 'km') return;
+    const dir = _PL_KEY_MAP[e.code];
+    if (!dir) return;
+    const hold = !!(document.getElementById('pl-km-hold') && document.getElementById('pl-km-hold').checked);
+    if (hold && (_plKmActiveKey === e.code || _plKmActiveDir === dir)) {
+        _plKmStopNow('松键即停');
+    } else if (_plKmActiveKey === e.code) {
+        _plKmActiveKey = '';
+        _plSetKeycapHighlight('', false);
+    }
+}
+
+function _plKmEnsureBound() {
+    if (_plKmBound) return;
+    _plKmBound = true;
+    document.addEventListener('keydown', _plKmKeyDown);
+    document.addEventListener('keyup', _plKmKeyUp);
+    window.addEventListener('blur', () => {
+        if (_plKmActiveDir) _plKmStopNow('窗口失焦自动停步');
+    });
+
+    // 虚拟键帽鼠标/触控按住
+    document.querySelectorAll('#pl-km-pad .pl-keycap').forEach(btn => {
+        if (btn.dataset.kmStop) {
+            btn.addEventListener('click', () => _plKmStopNow('点击停步'));
+            return;
+        }
+        const dir = btn.dataset.kmDir;
+        const down = (ev) => {
+            ev.preventDefault();
+            _plKmStartDir(dir);
+        };
+        const up = () => {
+            const hold = !!(document.getElementById('pl-km-hold') && document.getElementById('pl-km-hold').checked);
+            if (hold && _plKmActiveDir === dir) _plKmStopNow('松开停步');
+        };
+        btn.addEventListener('mousedown', down);
+        btn.addEventListener('touchstart', down, { passive: false });
+        btn.addEventListener('mouseup', up);
+        btn.addEventListener('mouseleave', up);
+        btn.addEventListener('touchend', up);
+    });
+
+    // 鼠标拖拽摇杆圆盘
+    const pad = document.getElementById('pl-mouse-pad');
+    const knob = document.getElementById('pl-mouse-knob');
+    const ro = document.getElementById('pl-mouse-readout');
+    if (!pad || !knob) return;
+
+    const handleDrag = (clientX, clientY) => {
+        const rect = pad.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const maxR = rect.width / 2 - 24;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) {
+            dx = (dx / dist) * maxR;
+            dy = (dy / dist) * maxR;
+        }
+        knob.style.transform = `translate(calc(-50% + ${dx.toFixed(1)}px), calc(-50% + ${dy.toFixed(1)}px))`;
+        const mag = Math.min(1, Math.hypot(dx, dy) / maxR);
+        if (mag < 0.18) {
+            if (_plKmActiveDir) _plKmStopNow('回中停步');
+            if (ro) ro.textContent = '回中待命';
+            return;
+        }
+        let dir = 'forward';
+        if (Math.abs(dy) >= Math.abs(dx)) {
+            dir = dy < 0 ? 'forward' : 'backward';
+        } else {
+            dir = dx < 0 ? 'turn_left' : 'turn_right';
+        }
+        const vScale = 0.22 + mag * 0.22;   // 0.22..0.44 m/s
+        const wScale = 0.30 + mag * 0.42;   // 0.30..0.72 rad/s
+        if (ro) ro.textContent = `${dir} · ${(mag * 100).toFixed(0)}% 力度`;
+        if (_plKmActiveDir !== dir) {
+            _plKmStartDir(dir, vScale, wScale);
+        }
+    };
+
+    pad.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        _plKmMouseDragging = true;
+        pad.style.cursor = 'grabbing';
+        handleDrag(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', (e) => {
+        if (!_plKmMouseDragging) return;
+        handleDrag(e.clientX, e.clientY);
+    });
+    const endDrag = () => {
+        if (!_plKmMouseDragging) return;
+        _plKmMouseDragging = false;
+        pad.style.cursor = 'grab';
+        _plKmStopNow('松开摇杆即停');
+    };
+    window.addEventListener('mouseup', endDrag);
+    pad.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        _plKmMouseDragging = true;
+        const t = e.touches[0];
+        if (t) handleDrag(t.clientX, t.clientY);
+    }, { passive: false });
+    window.addEventListener('touchmove', (e) => {
+        if (!_plKmMouseDragging) return;
+        const t = e.touches[0];
+        if (t) handleDrag(t.clientX, t.clientY);
+    }, { passive: true });
+    window.addEventListener('touchend', endDrag);
+    pad.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const vEl = document.getElementById('pl-step-v');
+        if (!vEl) return;
+        const cur = Number(vEl.value || 0.34);
+        const nxt = Math.max(0.18, Math.min(0.46, cur + (e.deltaY < 0 ? 0.02 : -0.02)));
+        vEl.value = nxt.toFixed(2);
+        if (ro) ro.textContent = `当前线速 ${nxt.toFixed(2)} m/s`;
+    }, { passive: false });
+}

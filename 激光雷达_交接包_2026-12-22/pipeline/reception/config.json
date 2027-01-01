@@ -1,0 +1,28 @@
+{
+  "school": "XX大学",
+  "spot_name": "接待点",
+  "iface": "auto",
+  "stand_kind": "squat",
+  "printer_mode": "file",
+  "printer_target": "",
+  "pose_speed": 1.0,
+  "kp_scale": 0.8,
+  "ramp_in_s": 2.0,
+  "ramp_out_s": 1.5,
+  "walk_route": [
+    [
+      0.15,
+      0.0,
+      0.0,
+      2.0
+    ]
+  ],
+  "walk_meters": 0.0,
+  "walk_speed": 0.2,
+  "asr_backend": "auto",
+  "voice": true,
+  "script_lines": [],
+  "max_guests": 0,
+  "greet_text": "你好呀！我是时迁，今天的校园接待员，需要带路、合影还是聊两句？",
+  "blessing": "学业顺利，前程似锦"
+}

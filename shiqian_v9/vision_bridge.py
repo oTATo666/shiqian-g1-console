@@ -44,6 +44,30 @@ import numpy as np
 
 HOST = os.environ.get("SHIQIAN_VISION_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SHIQIAN_VISION_PORT", "5013") or 5013)
+
+# ★★★ CPU 闸门（2026-12-11 实测：这层原来吃掉 473% CPU，机器卡死）★★★
+#
+# 真因：OpenCV DNN 和 onnxruntime 默认**按 CPU 核数开线程**（本机 8 核）。
+#   每 0.33 秒在 1280x720 上跑 Yunet + MediaPipe，两个模型 × 8 线程
+#   → 实测单进程吃 4.7 个核，任务管理器整机 100%，打字都卡。
+#   ★ 而 ollama / llama-server 同时是 0%，说明问题从来不在大模型。
+#
+# 修法三条，缺一不可：
+#   1) 限制 OpenCV 线程数 —— 检测是"每秒 3 次的小任务"，
+#      不需要并行；1 个线程就够，单帧只多几毫秒。
+#   2) 限制 ORT 的 intra_op 线程数 —— 同上，默认是核数。
+#   3) 降检测频率 + 缩小输入尺寸 —— 720p 缩到 480p 检测，精度够、量减 60%。
+#
+# ★ 为什么可以直接砍：这套检测的用途是"有没有人在场 / 人在画面哪边"，
+#   不是精确测量。3 fps + 480p 完全够用，原设定（720p/8线程）是浪费。
+_OMP_ENV = os.environ.get("SHIQIAN_TORCH_THREADS")  # 兼容旧变量名，不再使用
+CV_THREADS = int(os.environ.get("SHIQIAN_CV_THREADS",
+                                str(max(1, min(2, (os.cpu_count() or 4) // 4)))))
+cv2.setNumThreads(CV_THREADS)
+
+# 检测用的最大宽度：720p -> 640 宽（约 0.5 倍像素）
+DETECT_MAX_W = int(os.environ.get("SHIQIAN_DETECT_MAX_W", "640"))
+
 STREAM_URL = os.environ.get("SHIQIAN_VISION_STREAM",
                             "http://192.168.123.164:8081/stream")
 FALLBACK_URL = os.environ.get("SHIQIAN_VISION_FALLBACK",
@@ -54,7 +78,9 @@ MODEL_PATH = os.environ.get(
 
 PRESENT_ON = float(os.environ.get("SHIQIAN_PRESENT_ON", "2.0"))
 PRESENT_OFF = float(os.environ.get("SHIQIAN_PRESENT_OFF", "4.0"))
-DETECT_EVERY = float(os.environ.get("SHIQIAN_DETECT_EVERY", "0.33"))
+# ★ 0.33 -> 0.5：每秒 3 次降到 2 次。找人不差这 0.17 秒，
+#   但 CPU 直接省三分之一。
+DETECT_EVERY = float(os.environ.get("SHIQIAN_DETECT_EVERY", "0.5"))
 
 lock = threading.Lock()
 _prev_gray = [None]
@@ -69,6 +95,7 @@ state = {
     "persons": [],
     "present": False,
     "present_since": None,
+    "hit_since": None,
     "absent_since": time.time(),
     "first_meet": False,          # 本次运行第一次见到人
     "detector": "haar+hog",
@@ -76,6 +103,19 @@ state = {
     "frames": 0,
     "motion": 0.0,          # 画面变化强度（0~255 的均值差）
     "moving": False,
+    # ★ 目标方位（给"自动对准访客"用）
+    #   bear_deg: 目标在画面里的水平方位，**0 = 正前方，正 = 目标偏左**。
+    #   为什么是"-"：机器人 z 轴正方向是逆时针（左转），
+    #   而图像 x 向右增大，所以目标在画面右侧时要发负角速度。
+    #   直接给"图像偏移比例"（off），由调用方乘视场角，避免在这里硬编码 FOV。
+    "target": None,         # {"x":中心x, "y":中心y, "off":-1~1, "w":宽, "h":高, "kind":"face|person"}
+    "frame_wh": None,       # [宽,高]，用来换算角度
+    "target_ts": 0.0,
+    # ★ 检测线程心跳 + 错误。没有这两个字段时，"检测线程死了"和
+    #   "检测线程正常但没检测到人"从外部**完全区分不出来** ——
+    #   表现为相机画面永久定格，而 /state 一切正常。
+    "detect_beat_ms": 0,
+    "detect_error": "",
 }
 
 latest_jpeg = b""       # 原始帧
@@ -125,7 +165,15 @@ class PersonORT:
     def __init__(self, path, score_thr=0.35, nms_thr=0.3, top_k=5000):
         import onnxruntime as ort
         from mp_persondet import MPPersonDet
-        self.sess = ort.InferenceSession(_ascii_path(path), providers=["CPUExecutionProvider"])
+        # ★ 必须显式限线程。默认 intra_op = CPU 核数，
+        #   8 核就是 8 条并行，这是 473% CPU 的主因之一。
+        #   这个模型输入只有 224x224，1~2 线程足够，多开纯属浪费。
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = CV_THREADS
+        so.inter_op_num_threads = 1
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        self.sess = ort.InferenceSession(_ascii_path(path), sess_options=so,
+                                         providers=["CPUExecutionProvider"])
         self.inp = self.sess.get_inputs()[0].name
         self.anchors = MPPersonDet._load_anchors(None)
         self.size = np.array([224, 224])
@@ -208,6 +256,50 @@ def detect(frame):
     return faces, persons
 
 
+def _pick_target(faces, persons, shape):
+    """挑一个"主目标"，并算出它在画面里的水平偏移。
+
+    返回 (target 或 None, [宽, 高])
+
+    ★ 挑选规则：**人脸优先，其次人形**。
+      理由是接待场景要"看着人说话" —— 对准脸比对准身体自然得多；
+      而且人脸框的位置就是头的位置，机器人抬头/低头也更容易对。
+      多个框时取**面积最大**的（最近的那个人），不是取第一个：
+      画面边上常有路人，抓第一个会把机器人转向路人。
+
+    `off` 的定义：
+        off = (目标中心x / 画面宽) - 0.5     →  范围 -0.5 ~ +0.5
+        0    = 正前方
+        正   = 目标在画面**右**侧
+        负   = 目标在画面**左**侧
+      调用方乘上"水平视场角/2"就得到需要转的角度。
+      不在这里直接给角度，是因为视场角取决于分辨率模式和裁切，
+      写死一个数在换配置后会悄悄不准。
+    """
+    h, w = shape[0], shape[1]
+    best = None
+    best_area = -1
+    for kind, boxes in (("face", faces), ("person", persons)):
+        for (x, y, bw, bh) in boxes:
+            bw, bh = float(bw), float(bh)
+            if bw <= 1 or bh <= 1:
+                continue
+            area = bw * bh
+            # 人脸优先级更高：同样面积也让人脸赢
+            score = area * (2.0 if kind == "face" else 1.0)
+            if score > best_area:
+                best_area = score
+                cx = x + bw / 2.0
+                best = {
+                    "x": int(x + bw / 2.0),
+                    "y": int(y + bh / 2.0),
+                    "off": round(cx / float(w) - 0.5, 4),
+                    "w": int(bw), "h": int(bh),
+                    "kind": kind,
+                }
+    return best, [int(w), int(h)]
+
+
 def annotate(frame, faces, persons):
     for (x, y, w, h) in persons:
         cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 200, 120), 2)
@@ -286,67 +378,158 @@ def read_single():
 
 # ---------------- 检测主循环 ----------------
 def detect_loop():
+    """解码 + 检测 + 画框，产出 latest_annot。
+
+    ★★★ 2026-12-11 事故：这个线程**静默死掉**，界面相机画面定格在最后一帧。
+
+    证据链（排查过程值得记住）：
+      · 界面相机画面三帧字节完全相同（54203 B，md5 一样）
+      · 上游相机直连 192.168.123.164:8081/stream → 4 帧 md5 全不同，**相机完全正常**
+      · 视觉桥 /state：frames 一直涨（收流线程活着），但 fps_det 恒 41.5、motion 恒 0.65
+      · 视觉桥进程 CPU 增量 **5 秒 0.00 秒** —— 完全没在算
+
+    结论：收流线程活着，detect_loop 死了。`latest_annot` 永远停在最后一帧。
+
+    ★ 根本原因：`while True` 循环体**没有外层 try**。
+      `_pick_target` / `annotate` / `cv2.imencode` 任何一处抛异常，
+      线程直接退出，而 HTTP 服务照常回 200、/state 照常返回旧值 ——
+      外部完全看不出来。（和 nav 那条"后台线程死了外部看不出来"是同一个坑。）
+
+    修法（三条都必须有，少一条就还会复发）：
+      1. 循环体套 try/except，出错记进 state["detect_error"] 并继续下一轮
+      2. 心跳 `detect_beat` 每轮刷新 —— "在跑"变成可观测状态
+      3. 画不出框时**退回原始帧**（latest_jpeg），宁可没框也不要定格
+    """
     global latest_annot
     last = 0.0
     fps_hist = deque(maxlen=20)
     while True:
-        time.sleep(0.05)
-        with lock:
-            jpg = latest_jpeg
-        if not jpg:
-            time.sleep(0.2)
-            continue
-        now = time.time()
-        if now - last < DETECT_EVERY:
-            continue
-        last = now
-        frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
-        if frame is None:
-            continue
-        t0 = time.time()
         try:
-            faces, persons = detect(frame)
-        except Exception as e:  # noqa: BLE001
+            time.sleep(0.05)
             with lock:
-                state["error"] = f"检测失败：{type(e).__name__}: {e}"
-            continue
-        dt = time.time() - t0
-        fps_hist.append(1.0 / dt if dt > 0 else 0)
+                jpg = latest_jpeg
+            if not jpg:
+                time.sleep(0.2)
+                continue
+            now = time.time()
+            if now - last < DETECT_EVERY:
+                continue
+            last = now
 
-        # 运动量：120x68 灰度差，人走近/挥手都会触发，不依赖模型
-        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (120, 68))
-        motion = 0.0
-        if _prev_gray[0] is not None:
-            motion = float(np.abs(small.astype(np.int16) - _prev_gray[0].astype(np.int16)).mean())
-            state["motion_ts"] = now if motion > MOTION_ON else state.get("motion_ts", 0)
-        _prev_gray[0] = small
-        moving = (now - state.get("motion_ts", 0)) < 2.5
+            with lock:
+                state["detect_beat_ms"] = int(now * 1000)
 
-        hit = bool(faces or persons or moving)
-        with lock:
-            state["faces"] = faces
-            state["persons"] = persons
-            state["motion"] = round(motion, 2)
-            state["moving"] = moving
-            state["fps_det"] = round(sum(fps_hist) / len(fps_hist), 1)
-            if hit:
-                state["absent_since"] = None
-                if not state["present"]:
-                    state["present"] = True
-                    state["present_since"] = now
-                    if not state["first_meet"]:
-                        state["first_meet"] = True
-            else:
-                if state["present"]:
-                    if state["absent_since"] is None:
-                        state["absent_since"] = now
-                    elif now - state["absent_since"] >= PRESENT_OFF:
-                        state["present"] = False
-                        state["present_since"] = None
-                        state["absent_since"] = now
-            state["ok"] = True
-        latest_annot = cv2.imencode(".jpg", annotate(frame.copy(), faces, persons),
-                                    [int(cv2.IMWRITE_JPEG_QUALITY), 80])[1].tobytes()
+            frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                continue
+            t0 = time.time()
+            # ★ 检测用缩小的图，画框用原图。
+            #   720p 检测是浪费 —— 这套检测只回答"有没有人在场、人在画面哪边"，
+            #   640 宽足够，像素量少一半多。
+            #   坐标必须按 same 比例放大回去，否则框会缩在左上角。
+            full = frame
+            h0, w0 = frame.shape[:2]
+            if w0 > DETECT_MAX_W:
+                k = DETECT_MAX_W / float(w0)
+                frame = cv2.resize(frame, (DETECT_MAX_W, int(h0 * k)),
+                                   interpolation=cv2.INTER_AREA)
+            hd, wd = frame.shape[:2]
+            sx, sy = (w0 / float(wd)), (h0 / float(hd))
+
+            faces, persons = [], []
+            try:
+                faces, persons = detect(frame)
+                # 检测坐标回到原图尺度
+                if sx != 1.0 or sy != 1.0:
+                    faces = [[f[0] * sx, f[1] * sy, f[2] * sx, f[3] * sy] + list(f[4:])
+                             for f in faces]
+                    persons = [[p[0] * sx, p[1] * sy, p[2] * sx, p[3] * sy] + list(p[4:])
+                               for p in persons]
+            except Exception as e:  # noqa: BLE001
+                # 检测失败不影响出图：退回"没检测到"而不是整个线程退出
+                with lock:
+                    state["detect_error"] = f"检测失败：{type(e).__name__}: {e}"
+                faces, persons = [], []
+            dt = time.time() - t0
+            fps_hist.append(1.0 / dt if dt > 0 else 0)
+
+            # 运动量：120x68 灰度差，人走近/挥手都会触发，不依赖模型
+            small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (120, 68))
+            motion = 0.0
+            if _prev_gray[0] is not None:
+                motion = float(np.abs(small.astype(np.int16)
+                                      - _prev_gray[0].astype(np.int16)).mean())
+            _prev_gray[0] = small
+            moving_now = motion > MOTION_ON
+
+            # ★★ 2026-12-11 修正：`hit` 不能再算 "画面在动"。
+            #   原来 hit = faces or persons or moving_now。
+            #   现场后果：风吹、别人从远处走过、甚至机器人自己走动导致画面
+            #   变化，都会被判成"有人在场" → 找人阶段被无故打断，
+            #   机器人停在半路说"你好呀"，人还没过来。
+            #   `moving` 仍然保留在 state 里给别的地方用，但不参与 present。
+            hit = bool(faces or persons)
+            # ★ 用原图尺寸算方位（off 是比例，和缩放无关，但 wh 要给前端画框）
+            tgt, wh = _pick_target(faces, persons, full.shape)
+            with lock:
+                # ★ 原来这几行把 `state["motion_ts"]` 写在 lock **外面**，
+                #   属于"同一份状态一半加锁一半不锁"，早晚出竞态。
+                #   现在统一在锁内更新。
+                if moving_now:
+                    state["motion_ts"] = now
+                moving = (now - state.get("motion_ts", 0)) < 2.5
+                state["faces"] = faces
+                state["persons"] = persons
+                state["motion"] = round(motion, 2)
+                state["moving"] = moving
+                state["frame_wh"] = wh
+                state["target"] = tgt
+                state["target_ts"] = now if tgt else state.get("target_ts", 0)
+                state["fps_det"] = round(sum(fps_hist) / len(fps_hist), 1)
+                if hit:
+                    state["absent_since"] = None
+                    if not state["present"]:
+                        if state.get("hit_since") is None:
+                            state["hit_since"] = now
+                        if now - state["hit_since"] >= PRESENT_ON:
+                            state["present"] = True
+                            state["present_since"] = state["hit_since"]
+                            state["hit_since"] = None
+                            if not state["first_meet"]:
+                                state["first_meet"] = True
+                else:
+                    state["hit_since"] = None
+                    if state["present"]:
+                        if state["absent_since"] is None:
+                            state["absent_since"] = now
+                        elif now - state["absent_since"] >= PRESENT_OFF:
+                            state["present"] = False
+                            state["present_since"] = None
+                            state["absent_since"] = now
+                state["ok"] = True
+                state["detect_error"] = ""
+
+            # ★ 画框用**原图**（坐标已经放大回去了），别用缩小那张，
+            #   否则前端看到的画面会变模糊、框还错位。
+            #   JPEG 质量 80 -> 72：肉眼看不出差别，编码量省一截。
+            # ★ 画框失败必须**退回原始帧**。否则 latest_annot 停在上一帧，
+            #   画面就"定格"了 —— 用户看到的正是这个（三帧字节完全相同）。
+            try:
+                ok_enc, enc = cv2.imencode(
+                    ".jpg", annotate(full.copy(), faces, persons),
+                    [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+                latest_annot = enc.tobytes() if ok_enc else jpg
+            except Exception as e:  # noqa: BLE001
+                latest_annot = jpg          # 退回原始帧，绝不定格
+                with lock:
+                    state["detect_error"] = f"画框失败：{type(e).__name__}: {e}"
+
+        except Exception as e:  # noqa: BLE001
+            # ★ 最后一道保险：任何漏网的异常都不许杀死线程。
+            #   没有这段，就是一个异常 = 相机永久定格，且外部毫无提示。
+            with lock:
+                state["detect_error"] = f"循环异常：{type(e).__name__}: {e}"
+            time.sleep(0.5)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -371,6 +554,13 @@ class Handler(BaseHTTPRequestHandler):
                 d["present_for"] = round(now - d["present_since"], 1) if d["present_since"] else 0
                 d["last_frame_age_ms"] = (int(time.time() * 1000) - d["last_frame_ms"]
                                           if d["last_frame_ms"] else None)
+                # ★ 检测心跳龄期。> 3000 ms 就说明 detect_loop 死了/卡住了，
+                #   此时画面会**定格**在最后一帧，而收流计数照样在涨。
+                #   这两个数是区分"线程死了"和"没人经过"的唯一依据。
+                d["detect_age_ms"] = (int(time.time() * 1000) - d["detect_beat_ms"]
+                                      if d.get("detect_beat_ms") else None)
+                d["detect_alive"] = (d["detect_age_ms"] is not None
+                                     and d["detect_age_ms"] < 3000)
             return self._json({"ok": True, "data": d})
         if p == "/snapshot.jpg":
             with lock:

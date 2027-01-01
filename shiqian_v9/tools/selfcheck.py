@@ -164,7 +164,7 @@ def check_llm(vault):
     add(OK if health["local_reachable"] else WARN,
         f"本地模型：{health['local_model']} @ {health['local_url']} -> "
         f"{'在线' if health['local_reachable'] else '连不上'}",
-        "" if health["local_reachable"] else "启动 Ollama 并 ollama run qwen2.5:7b；现场没本地模型会自动走云端")
+        "" if health["local_reachable"] else "启动 Ollama 并 ollama run shiqian-qianzhu-9b:latest；现场没本地模型会自动走云端")
     add(OK if health["cloud_ready"] else WARN,
         f"云端通道：{health['cloud_model']}，Key {health['cloud_key']}")
     add(OK, f"可用动作池：{health['allowed_actions']}")

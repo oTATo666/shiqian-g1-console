@@ -138,12 +138,19 @@ class RedemptionManager:
         ticket = self._find_ticket(code)
         memory = self._strip_zero_width(raw_memory)
 
+        gift_flag = (row.get("gift") or ticket.get("gift") or "").strip()
+        is_souvenir = (gift_flag == "0")
+
         base = {
             "code": code,
             "status": status,
             "memory": memory,
             "ticket_no": (ticket.get("ticket_no") or "").strip(),
             "action_id": (ticket.get("action_id") or "").strip(),
+            "visitor_id": (row.get("visitor_id") or ticket.get("visitor_id") or "").strip(),
+            "gift": not is_souvenir,
+            "is_souvenir": is_souvenir,
+            "gift_reason": (row.get("gift_reason") or ticket.get("gift_reason") or "").strip(),
             "issued_at": (row.get("used_at") or ticket.get("issued_at") or "").strip(),
             "redeemed_at": (row.get("redeemed_at") or "").strip(),
             "redeemed_by": (row.get("redeemed_by") or "").strip(),
@@ -166,6 +173,13 @@ class RedemptionManager:
 
         # —— 情况 C：正常待核销的凭证 ——
         if status == self.STATUS_ISSUED:
+            if is_souvenir:
+                self.vault.write_audit(f"核销查询：纪念票无礼品资格 {self.vault.mask_code(code)}")
+                return self._result(
+                    True, False, "warn",
+                    f"该凭证为纪念票（{base['gift_reason'] or '不含礼品兑换资格'}），请勿重复发放礼品",
+                    **base,
+                )
             if not has_watermark:
                 self.vault.write_audit(f"核销查询：水印异常 {self.vault.mask_code(code)}")
                 return self._result(
@@ -201,6 +215,9 @@ class RedemptionManager:
             # 凭证是真的，但这次核销并没有发生 —— 所以 ok 要返回 False
             return self._as_already(check)
         if not check["can_redeem"]:
+            if check.get("is_souvenir"):
+                check["ok"] = False
+                return check
             # 水印异常：必须二级鉴权才允许"强行核销"
             if not self.vault.verify_passcode(admin_code, level=2):
                 check["need_admin"] = True
